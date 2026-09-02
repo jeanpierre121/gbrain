@@ -8707,7 +8707,7 @@ covers DEAD logs; go-forward capture beyond Claude Code is deliberately absent.
   Agents cannot do this — it exists to calibrate the judge against a human.
   **Where:** gbrain-evals repo. **Priority:** P2 (publication-quality gate,
   not a number gate).
-- [ ] **P2 — BrainBench assistant-role window fidelity (requires rebank).**
+- [ ] **P2 — BrainBench assistant-role window fidelity (requires widget).**
   **What:** the bench harness replays USER turns only (`harness.ts` folds
   assistant turns into priorContext), so adapter windows are user-only while
   production `getWindowTurns` windows mixed roles — assistant-introduced
