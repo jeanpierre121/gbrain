@@ -92,4 +92,3 @@ link it here; never raise the cap.
 | [Ambient capture consent gate](key-files/ambient-capture.md) | `memory.auto_writeback` capture lanes |
 | [Belief ledger](key-files/belief-ledger.md) | `src/core/belief/`, `gbrain beliefs`, doctor coverage |
 | [Quarantine](key-files/quarantine.md) | Gate-marker strip; quarantined pages in facts, reads, writes |
-| [Fork carry (run/full-facts)](key-files/fork-carry.md) | Fork-only behaviour kept across upstream merges: lock host identity, brain-dir resolver, reader trust, email-collector facts |

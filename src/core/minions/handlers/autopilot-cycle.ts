@@ -1,6 +1,7 @@
 /**
  * `autopilot-cycle` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { resolveJobPull } from './job-pull.ts';
@@ -48,8 +49,8 @@ export function makeAutopilotCycleHandler(engine: BrainEngine): MinionHandler {
     // not the global brain's. Pre-fix it inherited `repoPath` (the default
     // checkout) while writing DB freshness for `source_id` — mixed scope that
     // made cooldown/freshness attribute to the wrong source. We resolve the
-    // source's `local_path` (via resolveBrainDir) and use it as the cycle's
-    // brainDir below.
+    // source's `local_path` here and use it as the cycle's brainDir below.
+    let sourceLocalPath: string | null = null;
     let connectorSource = false;
     let lastSourceCycleAt: string | null = null;
     if (rawSourceId !== undefined && rawSourceId !== null) {
@@ -91,28 +92,22 @@ export function makeAutopilotCycleHandler(engine: BrainEngine): MinionHandler {
       // #5673: a connector source's local_path is never a brain directory.
       connectorSource = isConnectorSourceKind(rows[0].kind);
       lastSourceCycleAt = rows[0].last_cycle && Number.isFinite(Date.parse(rows[0].last_cycle)) ? rows[0].last_cycle : null;
+      // #7630: a relative local_path names whatever directory the worker runs from, so it is no checkout.
+      sourceLocalPath = !connectorSource && typeof rows[0].local_path === 'string' && isAbsolute(rows[0].local_path)
+        ? rows[0].local_path
+        : null;
     }
 
     // Effective checkout for FS phases. For a per-source cycle, bind to the
-    // SOURCE's local_path (or null → skip FS phases for a pure-DB source, a
-    // connector source, or a checkout that lives on another host); NEVER fall
-    // through to the global repoPath, which would run sync/lint against the
-    // wrong tree. Legacy (no source_id) keeps the explicit/global repoPath.
-    // Fork carry (run/full-facts): every path is checked on disk
-    // (src/core/brain-dir.ts): a configured-but-absent path is null (FS phases
-    // skip with no_brain_dir) instead of a "Directory not found" throw inside
-    // a phase, and a missing explicit repoPath fails the job with the reason.
-    const { resolveBrainDir } = await import('../../brain-dir.ts');
-    const explicitRepoPath: string | null = !sourceId && typeof job.data.repoPath === 'string' ? job.data.repoPath : null;
-    const brainDirResolution: import('../../brain-dir.ts').BrainDirResolution = sourceId && connectorSource
-      ? { dir: null, reason: 'source_no_path' }
-      : await resolveBrainDir(engine, explicitRepoPath, sourceId, { explicitMustBeAbsolute: true });
-    if (brainDirResolution.reason === 'explicit_missing') {
-      // A failed job carrying the reason (attempts → dead-letter), never a
-      // worker crash and never a silent run against the worker's cwd.
-      throw new Error(`autopilot-cycle: repoPath does not exist: ${explicitRepoPath} (brain_dir: explicit_missing)`);
-    }
-    const effectiveBrainDir: string | null = brainDirResolution.dir;
+    // SOURCE's local_path (or null → skip FS phases for a pure-DB source);
+    // NEVER fall through to the global repoPath, which would run sync/lint
+    // against the wrong tree. Legacy (no source_id) keeps the global repoPath,
+    // unless it is relative (#7630: that would be the worker's cwd).
+    const legacyRepo = sourceId ? null
+      : typeof job.data.repoPath === 'string' ? job.data.repoPath : (await engine.getConfig('sync.repo_path')) ?? null;
+    const effectiveBrainDir: string | null = sourceId
+      ? sourceLocalPath
+      : legacyRepo && isAbsolute(legacyRepo) ? legacyRepo : null;
 
     // Allow callers to select phases via job data (e.g. skip embed for
     // fast cycles). Validates against ALL_PHASES to prevent injection, then
@@ -183,7 +178,6 @@ export function makeAutopilotCycleHandler(engine: BrainEngine): MinionHandler {
       partial: report.status === 'partial' || report.status === 'failed',
       status: report.status,
       report,
-      brain_dir_reason: brainDirResolution.reason,
       // Surfaced so operators can see the queue-boundary normalization at
       // work in job results (runCycle never sees rejected phases, so its
       // excludedPhases skip-reporting cannot cover them).

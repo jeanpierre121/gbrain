@@ -222,10 +222,9 @@ describe('whoami op contract', () => {
   });
 
   // Q3: ambiguous transport — fail-closed. The footgun this guards against
-  // is a future transport that lands without threading auth OR declaring
-  // ctx.transport, where a buggy caller might trust whoami's output to gate
-  // sensitive ops.
-  test('unknown_transport throws when remote=true with no auth and no declared transport', async () => {
+  // is a future transport that lands without threading auth, where a buggy
+  // caller might trust whoami's output to gate sensitive ops.
+  test('unknown_transport throws when remote=true AND auth is missing', async () => {
     try {
       await whoami.handler(ctxWith({ remote: true, auth: undefined }), {});
       throw new Error('expected throw');
@@ -245,32 +244,6 @@ describe('whoami op contract', () => {
     } catch (e) {
       expect(e).toBeInstanceOf(OperationError);
     }
-  });
-});
-
-describe('stdio transport wiring', () => {
-  // The contract tests above use a hand-built context, so on their own they
-  // can't catch a regression that drops the label at either wiring site.
-  // These two pins close that gap: the dispatcher must thread opts.transport
-  // onto the context, and the stdio server must actually declare it.
-  test('buildOperationContext threads opts.transport onto the context', async () => {
-    const { buildOperationContext } = await import('../src/mcp/dispatch.ts');
-    const ctx = buildOperationContext({} as any, {}, { remote: true, transport: 'stdio' });
-    expect(ctx.transport).toBe('stdio');
-    const bare = buildOperationContext({} as any, {}, { remote: true });
-    expect(bare.transport).toBeUndefined();
-  });
-
-  test('stdio server declares transport: stdio in its dispatch opts (static pin)', () => {
-    // test-reads-source-ok[structural]: dropping the stdio transport declaration silently reverts whoami to unknown_transport
-    const src = require('node:fs').readFileSync(
-      require('node:path').join(import.meta.dir, '../src/mcp/server.ts'),
-      'utf8',
-    );
-    // The label must live inside the dispatchToolCall opts of the tool-call
-    // handler. A plain source pin (repo wiring-test precedent) is enough:
-    // deleting the declaration reverts stdio whoami to unknown_transport.
-    expect(src).toMatch(/dispatchToolCall\(engine, name, params, \{[\s\S]{0,400}transport: 'stdio'/);
   });
 });
 

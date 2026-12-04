@@ -1,4 +1,3 @@
-import { lockHostIdentity } from './db-lock.ts';
 /**
  * Sync lock layer: the typed lock-busy error, the rich busy message,
  * `--break-lock` handling, and the partial-result envelope. Peeled out of
@@ -88,7 +87,8 @@ export async function runBreakLock(
   opts: { force: boolean; json: boolean; maxAgeSeconds?: number },
 ): Promise<number> {
   const { inspectLock, deleteLockRow, deleteLockRowIfStale, classifyHolderLiveness } = await import('./db-lock.ts');
-  const localHost = lockHostIdentity();
+  const { hostname } = await import('os');
+  const localHost = hostname();
   let snap;
   try { snap = await inspectLock(engine, lockKey); }
   catch (e) {

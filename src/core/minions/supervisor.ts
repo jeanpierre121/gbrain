@@ -44,8 +44,9 @@ import {
   writeSync,
 } from 'fs';
 import { dirname, resolve } from 'path';
+import { hostname } from 'os';
 import type { BrainEngine } from '../engine.ts';
-import { tryAcquireDbLock, waitForDbLockTakeover, inspectLock, isLockHolderLive, type DbLockHandle, lockHostIdentity } from '../db-lock.ts';
+import { tryAcquireDbLock, waitForDbLockTakeover, inspectLock, isLockHolderLive, type DbLockHandle } from '../db-lock.ts';
 import { currentBrainId, readWorkers, workerRegistryReadFailure } from './worker-registry.ts';
 import { autopilotOperatorPauseMarkerPath, autopilotPaused } from '../autopilot-paths.ts';
 import { gbrainPath } from '../config.ts';
@@ -766,7 +767,7 @@ export class MinionSupervisor {
       if (waitSeconds !== 0) {
         try {
           const snap = await inspectLock(this.engine, this.supervisorLockId());
-          holderIsCrossHost = snap !== null && snap.holder_host !== lockHostIdentity();
+          holderIsCrossHost = snap !== null && snap.holder_host !== hostname();
         } catch { /* stay one-shot on inspect failure */ }
       }
       if (waitSeconds !== 0 && holderIsCrossHost) {
