@@ -9,7 +9,8 @@
  * hiding, the trust floor, remote world-only plus the private-provenance
  * filter), optionally narrowed by recall's filters (entity pairs, session,
  * event-time since, escaped grep) inside the SQL. Three arms fill it: keyword
- * (FTS over fact text and entity), cosine (nearest by the question embedding,
+ * (FTS over fact text and entity, ranked by rarity-weighted term coverage,
+ * TERM_DF_CAP), cosine (nearest by the question embedding,
  * cast to the facts column type) and the facts of the one entity page the
  * question names, constrained to that page's source.
  *
@@ -33,9 +34,7 @@ import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { escapeLikePattern } from '../cjk.ts';
-import { supportsHnswIterativeScan } from '../vector-index.ts';
-import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
-import { withVectorSettings } from './vector-settings.ts';
+import { vectorScanSupported, withVectorSettings } from './vector-settings.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
@@ -113,12 +112,23 @@ export interface FactCandidate {
 }
 
 export interface FactPool {
+  candidatesAtEntityDepth: (depth: number) => FactCandidate[];
   candidates: FactCandidate[];
   /** Whether the cosine arm ran (an embedding was given and the facts column can be compared with it). */
   cosine: boolean;
   /** Whether the facts table has an embedding column (probed only when an embedding was given). */
   column: boolean;
 }
+
+/**
+ * The keyword arm ranks a fact by the rarity-weighted share of the question's
+ * terms it holds (a term weighs ln((cap + 1) / (df + 0.5)), its document
+ * frequency df counted among the facts holding any term, up to this cap), then
+ * ts_rank_cd. ts_rank_cd alone knows no term rarity: on an OR
+ * of the terms, facts repeating common words ("2026", "oct", "close")
+ * outranked the fact that held the rare names the question was about.
+ */
+export const TERM_DF_CAP = 5000;
 
 const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period';
 
@@ -186,25 +196,23 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const simParams = vec ? [vec.lit, getEmbeddingModel(), queryEmbedding!.length] : [];
   const simSql = vec ? `CASE WHEN ${comparable(`$${n + 2}`, `$${n + 3}`)} THEN 1 - (f.embedding <=> $${n + 1}${vec.cast}) END AS similarity` : 'NULL::float8 AS similarity';
   const allSim = vec && opts.cosineForAll;
-  const found = new Map<number, FactCandidate>();
-  const add = (rows: Array<FactCandidate & { similarity?: number | null }>, entity = false) => {
-    for (const r of rows) {
-      const prev = found.get(Number(r.id));
-      const sim = r.similarity === null || r.similarity === undefined ? prev?.similarity : Number(r.similarity);
-      found.set(Number(r.id), { ...r, id: Number(r.id), similarity: sim, entity: entity || !!prev?.entity });
-    }
-  };
-
   type Row = FactCandidate & { similarity?: number | null };
   const keyword = async (): Promise<Row[]> => {
     if (!terms.length) return [];
     const p = armParams(allSim ? simParams : []);
     const doc = factsFtsDocument('f');
-    const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
+    const lang = getFtsLanguage();
+    const tsq = `NULLIF(replace(plainto_tsquery('${lang}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
     return customPlan<Row>(engine,
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
-       ORDER BY ts_rank_cd(${doc}, ${tsq}) DESC, f.valid_from DESC, f.id DESC LIMIT $${p.length + 2}`,
-      [...p, terms.join(' '), opts.depth.keyword]);
+      `WITH hit AS MATERIALIZED (SELECT f.id, f.valid_from, ${doc} AS d FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}),
+       term AS MATERIALIZED (
+         SELECT q, ln(${TERM_DF_CAP + 1}::float8 / ((SELECT count(*) FROM (SELECT 1 FROM hit WHERE hit.d @@ q LIMIT ${TERM_DF_CAP}) sub) + 0.5)) AS w
+         FROM (SELECT NULLIF(plainto_tsquery('${lang}'::regconfig, t)::text, '')::tsquery AS q FROM unnest($${p.length + 3}::text[]) AS t) x WHERE q IS NOT NULL),
+       top AS (SELECT hit.id, (SELECT COALESCE(sum(term.w), 0) FROM term WHERE hit.d @@ term.q) AS weight, ts_rank_cd(hit.d, ${tsq}) AS rank, hit.valid_from
+         FROM hit ORDER BY weight DESC, rank DESC, hit.valid_from DESC, hit.id DESC LIMIT $${p.length + 2})
+       SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM top JOIN facts f ON f.id = top.id
+       ORDER BY top.weight DESC, top.rank DESC, f.valid_from DESC, f.id DESC`,
+      [...p, terms.join(' '), opts.depth.keyword, terms]);
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
@@ -213,11 +221,11 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
        ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
     const bound = [...p, opts.depth.cosine];
     if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound);
+    const iterative = opts.hnswIterativeScan !== 'off' && await vectorScanSupported(engine);
+    const restore = !('_pageTransaction' in engine) || engine._pageTransaction !== false;
     return engine.transaction(async tx => {
-      const iterative = opts.hnswIterativeScan !== 'off'
-        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
       return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound), undefined, opts.hnswIterativeScan);
+        () => tx.executeRaw<Row>(sql, bound), undefined, opts.hnswIterativeScan, undefined, false, restore);
     });
   };
   const entityFacts = async (): Promise<Row[]> => {
@@ -232,10 +240,23 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   };
   // Independent arms run concurrently (separate connections on Postgres); merged in a fixed order.
   const [byKeyword, byCosine, byEntity] = await Promise.all([keyword(), nearest(), entityFacts()]);
+  const candidatesAtEntityDepth = (depth: number) => mergeCandidates(byKeyword, byCosine, byEntity.slice(0, depth));
+  return { candidates: candidatesAtEntityDepth(opts.depth.entity), candidatesAtEntityDepth, cosine, column: !!column };
+}
+
+function mergeCandidates(byKeyword: FactCandidate[], byCosine: FactCandidate[], byEntity: FactCandidate[]): FactCandidate[] {
+  const found = new Map<number, FactCandidate>();
+  const add = (rows: Array<FactCandidate & { similarity?: number | null }>, entity = false) => {
+    for (const r of rows) {
+      const prev = found.get(Number(r.id));
+      const sim = r.similarity === null || r.similarity === undefined ? prev?.similarity : Number(r.similarity);
+      found.set(Number(r.id), { ...r, id: Number(r.id), similarity: sim, entity: entity || !!prev?.entity });
+    }
+  };
   add(byKeyword);
   add(byCosine);
   add(byEntity, true);
-  return { candidates: [...found.values()], cosine, column: !!column };
+  return [...found.values()];
 }
 
 /**

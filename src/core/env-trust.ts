@@ -178,6 +178,9 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   // --- root / registry redirect ------------------------------------------
   'GBRAIN_HOME',                     // relocates ~/.gbrain (config, .env, keys, registry)
   'GBRAIN_COORDINATION_HOME',        // #6765: where a checkout's writer coordination lock goes when GBRAIN_HOME is inside it; a planted value moves the lock two writers must share
+  'GBRAIN_POOL_IDLE_S',
+  'GBRAIN_POOL_MAX_LIFETIME_S',
+  'GBRAIN_LOCK_HOST',                // the machine's identity in lock rows: a planted value makes its live holders read as another host's, and another host's as its own dead ones
   'GBRAIN_MOUNTS_PATH',              // brain mounts registry file
   'GBRAIN_WORKER_STATUS_PATH',
   'GBRAIN_WORKER_STATUS_TOKEN',

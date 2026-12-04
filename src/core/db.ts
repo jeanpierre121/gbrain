@@ -216,6 +216,27 @@ export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgr
   loadSharedParameterTypes(url, String(rows[0]?.server ?? ''), rows[0]?.schema ?? null, rows[0]?.database ?? null);
 }
 
+/** postgres.js turns idle seconds into a setTimeout delay in ms, which overflows above 2^31-1. */
+const POOL_IDLE_MAX_SECONDS = 2147483;
+
+/**
+ * Seconds an idle pooled connection stays open (default 20; 0 never closes one).
+ * A resident serve sets a longer GBRAIN_POOL_IDLE_S: reconnecting cost a
+ * user-prompt hook its whole turn budget on every message after a pause. An
+ * invalid value warns once on stderr and falls back to the default.
+ */
+export function resolvePoolIdleSeconds(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.GBRAIN_POOL_IDLE_S;
+  if (raw !== undefined && raw !== '') {
+    if (/^\d+$/.test(raw) && Number(raw) <= POOL_IDLE_MAX_SECONDS) return Number(raw);
+    if (!warnedBadPoolIdle) {
+      warnedBadPoolIdle = true;
+      process.stderr.write(`[gbrain] Ignoring invalid GBRAIN_POOL_IDLE_S=${JSON.stringify(raw)} (want whole seconds from 0 to ${POOL_IDLE_MAX_SECONDS}; 0 keeps idle connections).\n`);
+    }
+  }
+  return 20;
+}
+
 /**
  * The `connect_timeout` each postgres() pool is built with, read from that
  * pool's own URL.
@@ -252,9 +273,11 @@ export function resolvePoolSize(explicit?: number): number {
 }
 
 let warnedBadMaxLifetime = false;
+let warnedBadPoolIdle = false;
 /** Test-only: reset the warn-once latch. */
 export function _resetMaxLifetimeWarningForTests(): void {
   warnedBadMaxLifetime = false;
+  warnedBadPoolIdle = false;
 }
 
 /**
@@ -520,7 +543,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     const timeouts = resolveSessionTimeouts();
     const opts: Record<string, unknown> = {
       max: resolvePoolSize(config.pool_max),
-      idle_timeout: 20,
+      idle_timeout: resolvePoolIdleSeconds(),
       connect_timeout: resolveUrlConnectTimeout(url),
       // Explicit (matches the postgres.js implicit default; GBRAIN_POOL_MAX_LIFETIME_S overrides).
       max_lifetime: resolveMaxLifetimeSeconds(),

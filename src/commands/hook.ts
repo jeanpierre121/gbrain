@@ -27,7 +27,7 @@
  *   session-start  digest to stdout from FILE reads only (≤1.5s; ≤4s while a
  *                  setup-wired harness's serve starts) [A3,G4,B3,B4]
  *   user-prompt    stdin hook JSON → IPC turn_context → additionalContext
- *                  JSON on stdout (≤800ms, ≤10000 chars) [ENG-1,S3#8,A9]
+ *                  JSON on stdout (≤1200ms, ≤10000 chars) [ENG-1,S3#8,A9]
  *   stop           append to the per-session live buffer + 7-day GC [G15]
  *   session-end    transcript → secret-scanned corpus file, retention prune,
  *                  parser-drift detection, detached background workspace push
@@ -133,7 +133,7 @@ export const SESSION_START_DEADLINE_MS = 1500;
 /** session-start self-deadline while the harness's serve starts (session-start-pack.ts); under the 5s harness timeout. */
 export const SESSION_START_SERVE_WAIT_DEADLINE_MS = 4000;
 /** user-prompt hard self-deadline (plan D5/ENG-1). */
-export const USER_PROMPT_DEADLINE_MS = 800;
+export const USER_PROMPT_DEADLINE_MS = 1200;
 /** MEMORY.md digest budget [A3]. */
 export const DIGEST_MEMORY_CAP_BYTES = 3072;
 /** Digest-eligible MEMORY.md sections [A3] — matched case-insensitively. */
@@ -1135,7 +1135,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
   // model choosing to relay its own tooling's failure). Embedded in the main
   // payload when one is written; emitted alone on every degraded path.
   // Computed INSIDE the deadline-raced closure: its sync file reads must be
-  // budgeted by the 800ms deadline, not free-ride before the race starts.
+  // budgeted by the 1200ms deadline, not free-ride before the race starts.
   let banner: ReturnType<typeof pendingPushFailureBanner> = null;
   let wrotePayload = false;
   // Per-turn brain-first rule (brain-first.ts): every turn, with or without a block.

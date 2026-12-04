@@ -9,7 +9,7 @@
  * Run: bun test test/cycle-synthesize-daily-cap.test.ts
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { describe, test, expect, spyOn, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { runPhaseSynthesize, TRIAGE_VERSION } from '../src/core/cycle/synthesize.ts';
+import { computeChunkCharBudget, runPhaseSynthesize, splitTranscriptByBudget, TRIAGE_VERSION } from '../src/core/cycle/synthesize.ts';
 import { TIER_DEFAULTS } from '../src/core/model-config.ts';
 
 // Canonical shared-engine block (check-test-isolation R3/R4).
@@ -98,8 +98,8 @@ async function withSubagentAutoCancel<T>(
 }
 
 /** Write a small transcript + seed a passing triage-v1 verdict for it. */
-async function seedPassingFile(rig: Rig, name: string): Promise<string> {
-  const content = `conversation in ${name}\n`.repeat(200);
+async function seedPassingFile(rig: Rig, name: string, repeat = 200): Promise<string> {
+  const content = `conversation in ${name}\n`.repeat(repeat);
   const filePath = join(rig.corpusDir, name);
   writeFileSync(filePath, content);
   const hash = createHash('sha256').update(content, 'utf8').digest('hex');
@@ -379,6 +379,86 @@ describe('daily cap — engaged', () => {
       await rig.cleanup();
     }
   }, 60_000);
+
+  describe('spent cap, before tokenizing', () => {
+    // At the 350K-char floor this content needs 2 chunks, so max_chunks 1 rejects it once it is split.
+    const TWO_CHUNK_REPEAT = 10_000;
+    async function spendCapOnTwoChunkFile(rig: Rig, name: string, maxChunks: string): Promise<string> {
+      await rig.engine.setConfig('dream.synthesize.max_submissions_per_source_per_day', '1');
+      await rig.engine.setConfig('dream.synthesize.max_prompt_tokens', '100000');
+      await rig.engine.setConfig('dream.synthesize.max_chunks_per_transcript', maxChunks);
+      await seedSubmissionRow(rig, { ageHours: 1, tag: 'consumed.txt' });
+      return seedPassingFile(rig, name, TWO_CHUNK_REPEAT);
+    }
+
+    test('a fresh file skips on the cap without being split', async () => {
+      const rig = await setupRig();
+      try {
+        const filePath = await spendCapOnTwoChunkFile(rig, '2026-08-11-fresh.txt', '1');
+        const second = await seedPassingFile(rig, 'another.txt');
+        const reads = spyOn(rig.engine, 'executeRaw');
+        const details = await runPhase(rig);
+        expect(details.skips.find(s => s.filePath === filePath)?.reason).toBe('daily_cap_reached: 1/1');
+        expect(details.skips.find(s => s.filePath === second)?.reason).toBe('daily_cap_reached: 1/1');
+        expect(reads.mock.calls.filter(([sql]) => sql.includes('SELECT DISTINCT regexp_replace(idempotency_key'))).toHaveLength(1);
+      } finally {
+        await rig.cleanup();
+      }
+    }, 60_000);
+
+    test('a file whose whole chunk set has live rows still reaches the per-chunk check', async () => {
+      const rig = await setupRig();
+      try {
+        const name = '2026-08-12-chunked-retry.txt';
+        const filePath = await spendCapOnTwoChunkFile(rig, name, '8');
+        const content = `conversation in ${name}\n`.repeat(TWO_CHUNK_REPEAT);
+        const hash = createHash('sha256').update(content, 'utf8').digest('hex');
+        const chunks = splitTranscriptByBudget(content, hash, computeChunkCharBudget('unused', 100_000)).length;
+        expect(chunks).toBe(2);
+        for (let i = 0; i < chunks; i++) {
+          await rig.engine.executeRaw(
+            `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key)
+             VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'dream-inline-1700000000000-deadbeef', 'waiting', '{"source_id":"default"}'::jsonb, $1)`,
+            [`dream:synth-v2:default:filename:${name}:${hash.slice(0, 16)}:c${i}of${chunks}`],
+          );
+        }
+        const details = await runPhase(rig, { excludeQueue: 'dream-inline-1700000000000-deadbeef' });
+        expect(details.skips.find(s => s.filePath === filePath)).toBeUndefined();
+        expect(details.children_submitted).toBe(chunks);
+      } finally {
+        await rig.cleanup();
+      }
+    }, 60_000);
+
+    test('a failed pre-check warns and falls through to the per-chunk check', async () => {
+      const rig = await setupRig();
+      try {
+        const filePath = await spendCapOnTwoChunkFile(rig, '2026-08-13-precheck-fails.txt', '1');
+        const protoExecuteRaw = PGLiteEngine.prototype.executeRaw;
+        (rig.engine as unknown as { executeRaw: unknown }).executeRaw =
+          async function (this: PGLiteEngine, sql: string, params?: unknown[], opts?: never) {
+            if (sql.includes('SELECT DISTINCT regexp_replace(idempotency_key')) throw new Error('simulated pool reap');
+            return protoExecuteRaw.call(this, sql, params, opts);
+          };
+        const stderrChunks: string[] = [];
+        const origWrite = process.stderr.write.bind(process.stderr);
+        (process.stderr as unknown as { write: (c: unknown) => boolean }).write = (chunk: unknown) => {
+          stderrChunks.push(String(chunk));
+          return origWrite(chunk as never);
+        };
+        try {
+          const details = await runPhase(rig);
+          expect(details.skips.find(s => s.filePath === filePath)?.reason).toBe('oversize_after_split: 2/1');
+        } finally {
+          (process.stderr as unknown as { write: typeof origWrite }).write = origWrite;
+          delete (rig.engine as unknown as { executeRaw?: unknown }).executeRaw;
+        }
+        expect(stderrChunks.join('')).toContain('cap pre-check failed');
+      } finally {
+        await rig.cleanup();
+      }
+    }, 60_000);
+  });
 
   test('fail-closed (C-13): a throwing count query warns to stderr and submits nothing this run', async () => {
     const rig = await setupRig();

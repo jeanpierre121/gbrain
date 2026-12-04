@@ -17,6 +17,7 @@ import { activatePersistence } from '../src/core/persistence/activation.ts';
 import { claimOwner, setClaimOwnerForTest } from '../src/core/persistence/claim-phase.ts';
 import { syncLockId } from '../src/core/db-lock.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const engines: BrainEngine[] = [];
 const sourceId = 'lease-holder-only-example';
@@ -58,14 +59,30 @@ async function syncRow(engine: BrainEngine): Promise<string> {
   await engine.executeRaw(`UPDATE persistence_requests SET intent=jsonb_set(intent,'{kind}','"managed_sync_page"') WHERE id=$1::uuid`, [row.id]);
   return row.id;
 }
-const lease = (engine: BrainEngine, pid: number, ttl: string) => engine.executeRaw(`INSERT INTO gbrain_cycle_locks(id,holder_pid,holder_host,acquired_at,ttl_expires_at,last_refreshed_at)
-  VALUES($1,$2,$3,now(),now()+$4::interval,now()) ON CONFLICT(id) DO UPDATE SET holder_pid=EXCLUDED.holder_pid,ttl_expires_at=EXCLUDED.ttl_expires_at`, [syncLockId(sourceId), pid, hostname(), ttl]);
+const lease = (engine: BrainEngine, pid: number, ttl: string, host: string = hostname()) => engine.executeRaw(`INSERT INTO gbrain_cycle_locks(id,holder_pid,holder_host,acquired_at,ttl_expires_at,last_refreshed_at)
+  VALUES($1,$2,$3,now(),now()+$4::interval,now()) ON CONFLICT(id) DO UPDATE SET holder_pid=EXCLUDED.holder_pid,ttl_expires_at=EXCLUDED.ttl_expires_at`, [syncLockId(sourceId), pid, host, ttl]);
 const as = (kind: string) => setClaimOwnerForTest({ ...claimOwner(), kind });
 async function claimed(engine: BrainEngine): Promise<WriteRequest | null> {
   const row = await claimNextWrite(engine, hostId);
   if (row) await releaseUnpublishedClaim(engine, row, 'consumer_stopping');
   return row;
 }
+
+test('under GBRAIN_LOCK_HOST the lease holder knows its own lease by that identity', async () => {
+  const engine = engines[0]!;
+  const id = await syncRow(engine);
+  try {
+    as('put');
+    await withEnv({ GBRAIN_LOCK_HOST: 'lock-host-example' }, async () => {
+      await lease(engine, process.pid, '2 minutes', 'lock-host-example');
+      expect((await claimed(engine))?.id).toBe(id);
+    });
+  } finally {
+    setClaimOwnerForTest(undefined);
+    await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [syncLockId(sourceId)]);
+    await engine.executeRaw('DELETE FROM persistence_requests WHERE source_id=$1', [sourceId]);
+  }
+}, 60_000);
 
 test('a short-lived consumer never claims a sync row while another live process holds the source\'s drain lease; the holder, resident consumers and a dead holder\'s rows still drain', async () => {
   for (const engine of engines) {

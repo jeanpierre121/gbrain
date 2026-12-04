@@ -13,11 +13,13 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope, SearchResult } from '../types.ts';
 import { anchorOpResults } from './entity-anchor.ts';
-import { applyFactsArm, applyFactsBlock, applyFactSourcePages, applyTemporalFactReserve, factSourcePagesEnabled, hasTemporalCue, queryFactsArmEnabled, queryFactsBlockEnabled, temporalFactReserveEnabled } from './facts-arm.ts';
+import { type FactsArmOpts, collectReservePool, MAX_FACTS_BLOCK_ROWS, applyFactsArm, applyFactsBlock, applyFactSourcePages, applyTemporalFactReserve, factSourcePagesEnabled, hasTemporalCue, queryFactsArmEnabled, queryFactsBlockEnabled, temporalFactReserveEnabled } from './facts-arm.ts';
 import { type StageTimer, UNTIMED } from './stage-timings.ts';
+import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 
 export async function applyQueryArms(engine: BrainEngine, p: Record<string, unknown>, query: string, results: SearchResult[],
-  scope: PageReadScope & { filtered: boolean; evidencePlan: boolean; evidenceBudget?: number; remote: boolean; queryEmbedding: Float32Array | null; rowCap: () => Promise<number>; timer?: StageTimer }): Promise<SearchResult[]> {
+  scope: PageReadScope & { filtered: boolean; evidencePlan: boolean; evidenceBudget?: number; remote: boolean; queryEmbedding: Float32Array | null; rowCap: () => Promise<number>; timer?: StageTimer;
+    hnswIterativeScan?: HnswIterativeScanMode; onFactsUnavailable?: () => void }): Promise<SearchResult[]> {
   const timer = scope.timer ?? UNTIMED;
   const anchored = await timer.stage('anchoring', () => anchorOpResults(engine, p, query, results, scope));
   return timer.stage('facts_arm', () => applyFactsStage(engine, p, query, anchored, scope));
@@ -27,10 +29,17 @@ async function applyFactsStage(engine: BrainEngine, p: Record<string, unknown>, 
   scope: Parameters<typeof applyQueryArms>[4]): Promise<SearchResult[]> {
   if (p.offset || scope.filtered || p.since || p.until || p.lang || p.symbol_kind || p.near_symbol) return anchored;
   const tokenBudget = !scope.evidencePlan && typeof p.token_budget === 'number' ? p.token_budget : undefined;
-  const opts = { sourceId: scope.sourceId, sourceIds: scope.sourceIds, remote: scope.remote, minTrust: scope.minTrust, suppressFlagged: scope.suppressFlagged, queryEmbedding: scope.queryEmbedding, rowCap: scope.rowCap, readScope: scope, tokenBudget };
-  const pages = await factSourcePagesEnabled(engine) ? await applyFactSourcePages(engine, query, anchored, opts) : anchored;
+  const opts: FactsArmOpts = { sourceId: scope.sourceId, sourceIds: scope.sourceIds, remote: scope.remote, minTrust: scope.minTrust, suppressFlagged: scope.suppressFlagged, queryEmbedding: scope.queryEmbedding, rowCap: scope.rowCap, readScope: scope, tokenBudget,
+    hnswIterativeScan: scope.hnswIterativeScan, onUnavailable: scope.onFactsUnavailable };
   const budget = scope.evidencePlan ? scope.evidenceBudget : tokenBudget;
-  if (budget && await queryFactsBlockEnabled(engine)) return applyFactsBlock(engine, query, pages, { ...opts, budget });
+  const sourcePages = await factSourcePagesEnabled(engine);
+  const block = budget && await queryFactsBlockEnabled(engine);
+  if (sourcePages && block) {
+    let pool: ReturnType<typeof collectReservePool>;
+    opts.reservePool = () => pool ??= collectReservePool(engine, query, opts, MAX_FACTS_BLOCK_ROWS);
+  }
+  const pages = sourcePages ? await applyFactSourcePages(engine, query, anchored, opts) : anchored;
+  if (budget && block) return applyFactsBlock(engine, query, pages, { ...opts, budget });
   if (budget && hasTemporalCue(query) && await temporalFactReserveEnabled(engine)) return applyTemporalFactReserve(engine, query, pages, { ...opts, budget });
   if (!await queryFactsArmEnabled(engine)) return pages;
   return applyFactsArm(engine, query, pages, opts);

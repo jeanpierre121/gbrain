@@ -1,7 +1,30 @@
-import { hnswEfSearchFor, HNSW_EF_SEARCH_DEFAULT } from '../vector-index.ts';
+import type { BrainEngine } from '../engine.ts';
+import { supportsHnswIterativeScan, hnswEfSearchFor, HNSW_EF_SEARCH_DEFAULT } from '../vector-index.ts';
 import { remainingVectorBudget } from './vector-pool.ts';
 import { HNSW_ITERATIVE_SCAN_DEFAULT, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
-import { INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS } from './vector-statement.ts';
+import { VECTOR_EXTENSION_VERSION_SQL, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTINGS } from './vector-statement.ts';
+
+const vectorSupportByEngine = new WeakMap<BrainEngine, Promise<boolean>>();
+
+export function forgetVectorSupport(engine: BrainEngine): void {
+  vectorSupportByEngine.delete(engine);
+}
+
+export function readVectorSupport(engine: BrainEngine, onFailure?: (probe: Promise<boolean>) => void): Promise<boolean> {
+  const probe = engine.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL)
+    .then(rows => supportsHnswIterativeScan(rows[0]?.extversion))
+    .catch(error => {
+      if (vectorSupportByEngine.get(engine) === probe) vectorSupportByEngine.delete(engine);
+      onFailure?.(probe);
+      throw error;
+    });
+  vectorSupportByEngine.set(engine, probe);
+  return probe;
+}
+
+export function vectorScanSupported(engine: BrainEngine): Promise<boolean> {
+  return vectorSupportByEngine.get(engine) ?? readVectorSupport(engine);
+}
 
 /**
  * `walkOverfetch` (the statement's `indexWalkOverfetch`, set only for the
@@ -36,8 +59,9 @@ export function vectorScanSettings(
 }
 
 /**
- * Read, set and restore the scan settings around `run` through `query`
- * (PGLite and the fact-relevance read). Postgres search attempts set them in
+ * Apply scan settings around `run`. A caller about to commit its own transaction
+ * may leave restoration to Postgres. Nested callers restore the previous values.
+ * Postgres page search attempts set them in
  * their transaction's one settings statement instead
  * (postgres-engine/search-settings.ts).
  */
@@ -51,14 +75,15 @@ export async function withVectorSettings<T>(
   iterativeMode: HnswIterativeScanMode = HNSW_ITERATIVE_SCAN_DEFAULT,
   walkOverfetch?: number,
   joined = false,
+  restore = true,
 ): Promise<T> {
   const settings = vectorScanSettings(iterative, candidateLimit, maxScanTuples, deadline, iterativeMode, walkOverfetch, joined);
   const names = Object.keys(settings);
-  const previous = await query(`SELECT name, current_setting(name, true) AS value FROM unnest($1::text[]) AS settings(name)`, [names]);
+  const previous = restore ? await query(`SELECT name, current_setting(name, true) AS value FROM unnest($1::text[]) AS settings(name)`, [names]) : null;
   const setSql = `SELECT set_config(name, value, true) FROM unnest($1::text[], $2::text[]) AS settings(name, value)`;
   if (deadline !== undefined) settings.statement_timeout = String(remainingVectorBudget(deadline));
   await query(setSql, [names, names.map(name => settings[name])]);
   const result = await run();
-  await query(setSql, [previous.map(row => row.name), previous.map(row => row.value ?? VECTOR_SETTING_DEFAULTS[String(row.name)])]);
+  if (previous) await query(setSql, [previous.map(row => row.name), previous.map(row => row.value ?? VECTOR_SETTING_DEFAULTS[String(row.name)])]);
   return result;
 }

@@ -74,6 +74,7 @@ import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
+import { spentCapGate } from './synthesize-cap-gate.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance.ts';
@@ -723,7 +724,8 @@ async function runPhaseSynthesizeInner(
     const childMaxOutputTokens = resolveMaxOutputTokens(undefined, await engine.getConfig('agent.max_output_tokens').catch(() => null), config.model);
 
     const breaker = await loadDreamBreaker(engine);
-    // Admission-quota latch: once a submit is rejected, every later transcript
+    const capSkips = await spentCapGate(engine, synthesisIdentity, capActive && submittedToday >= dailyCap);
+    // Once a submit is rejected, every later transcript
     // this run would be rejected too — record one skip per remaining file
     // without hammering the queue.
     let quotaHit = false;
@@ -794,9 +796,14 @@ async function runPhaseSynthesizeInner(
         continue;
       }
 
-      const refusal = breaker && dreamBreakerRefusal(breaker,
-        `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`);
+      const fileKey = `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
+      const refusal = breaker && dreamBreakerRefusal(breaker, fileKey);
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
+      if (capActive && submittedToday >= dailyCap && await capSkips(fileKey)) {
+        skipReports.push({ filePath: t.filePath, reason: `daily_cap_reached: ${submittedToday}/${dailyCap}` });
+        continue;
+      }
+
       const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
