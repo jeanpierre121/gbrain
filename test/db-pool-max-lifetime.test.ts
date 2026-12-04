@@ -13,12 +13,39 @@
 import { describe, expect, test, beforeEach } from 'bun:test';
 import {
   resolveMaxLifetimeSeconds,
+  resolvePoolIdleSeconds,
   _resetMaxLifetimeWarningForTests,
 } from '../src/core/db.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 beforeEach(() => {
   _resetMaxLifetimeWarningForTests();
+});
+
+describe('resolvePoolIdleSeconds', () => {
+  test('defaults to 20 seconds', () => {
+    expect(resolvePoolIdleSeconds({})).toBe(20);
+    expect(resolvePoolIdleSeconds({ GBRAIN_POOL_IDLE_S: '' })).toBe(20);
+  });
+  test('0 keeps idle connections, and a positive integer sets the seconds', () => {
+    expect(resolvePoolIdleSeconds({ GBRAIN_POOL_IDLE_S: '0' })).toBe(0);
+    expect(resolvePoolIdleSeconds({ GBRAIN_POOL_IDLE_S: '300' })).toBe(300);
+    expect(resolvePoolIdleSeconds({ GBRAIN_POOL_IDLE_S: '2147483' })).toBe(2147483);
+  });
+  test('an invalid value warns once on stderr and falls back to the default', () => {
+    const writes: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as { write: unknown }).write = (chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      for (const bad of ['-1', '1.5', 'never', ' ', ' 300', '1e3', '2147484']) expect(resolvePoolIdleSeconds({ GBRAIN_POOL_IDLE_S: bad })).toBe(20);
+    } finally {
+      (process.stderr as { write: unknown }).write = realWrite;
+    }
+    expect(writes.filter((w) => w.includes('GBRAIN_POOL_IDLE_S')).length).toBe(1);
+  });
 });
 
 describe('resolveMaxLifetimeSeconds', () => {

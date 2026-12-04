@@ -165,7 +165,10 @@ for their own subtree. This costs nothing when the working directory has no
   code-loading `GBRAIN_GUARDRAILS_MODULE`, `GBRAIN_PLUGIN_PATH`; exec-target
   `GBRAIN_CLAUDE_CLI_BIN`, `GBRAIN_CLAUDE_CLI_HERMETIC_CONFIG`,
   `GBRAIN_JOB_CHILD_CLI`, `GBRAIN_BIN_OVERRIDE`; root/registry redirect
-  `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the brain connection string
+  `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the lock identity `GBRAIN_LOCK_HOST`
+  (a planted value changes which lock holders read as local); the pool timeouts
+  `GBRAIN_POOL_IDLE_S` and `GBRAIN_POOL_MAX_LIFETIME_S`; the brain
+  connection string
   `GBRAIN_DATABASE_URL` (a cwd `.env` would retarget every hook, query and
   write at a database it names — the `DATABASE_URL` value guard covers only
   the bare name) and the OAuth relay `GBRAIN_OAUTH_RELAY_URL`; posture-widening

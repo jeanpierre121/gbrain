@@ -248,7 +248,7 @@ prompt plus the last turn, one `noul` ("does answering this need the user's stor
 rules would not have (lowercase names, surnames, indirect references), and suppress reflex injection when p is
 very low and no exact alias hit exists. Firing retrieval runs the one `search`-mode query defined in the accepted CEO
 requirements, with the user prompt as the query. S6 runs concurrently with reflex resolution inside the
-400 ms server budget (`TURN_CONTEXT_SERVER_BUDGET_MS`) with its own deadline of at most 250 ms; fire/suppress is
+900 ms server budget (`TURN_CONTEXT_SERVER_BUDGET_MS`) with its own deadline of at most 250 ms; fire/suppress is
 applied after both finish, and on timeout the reflex result stands unchanged. Requires `decide.egress.private=allow` for the Jev provider because it sends prompts.
 *Eval:* BrainBench `know-to-ask` failure rate, `false_fire_rate`, `avg_injected_tokens`, per harness adapter.
 
@@ -494,7 +494,7 @@ security boundary.
   `override`). `think` asks its question once before gather and passes one precomputed search answer to both
   gather legs. Each question has its own calibration row (call site `search` or `think`).
 - S6 details: "fire retrieval" runs one `search`-mode hybrid query (no expansion, limit 3) with the user prompt and
-  adds its top results as pointers in the reflex window; it runs only if at least 150 ms of the 400 ms server
+  adds its top results as pointers in the reflex window; it runs only if at least 150 ms of the 900 ms server
   budget remain after S6 (S6 itself at most 250 ms, concurrent with reflex). Suppression requires p below
   `decide.slots.recall_needed.suppress_below` (default 0.05) and no exact alias hit. Pack and delta modes are
   unchanged; S6 only changes the reflex window.
@@ -569,7 +569,7 @@ security boundary.
 - Deadline realism: the evals and a local load test report deadline success rate and p95/p99 per hot-path slot
   (S2 within its 150 ms wait, S6 within 250 ms, the S3/S4/S5 stage within `decide.timeout_ms`) at realistic
   concurrency. S6 never delays the reflex block: the turn-context response is assembled from reflex results when
-  S6 has not finished, so the 400 ms IPC budget can never null the block because of S6.
+  S6 has not finished, so the 900 ms IPC budget can never null the block because of S6.
 - S8 evidence coverage: S8 gathers up to three candidate source windows per claim (substring, keyword and
   embedding neighbours) and asks one question over all of them. A low answer with weak retrieval coverage (no
   window above the keyword floor) is recorded as `insufficient_context` and keeps today's mechanical result; only

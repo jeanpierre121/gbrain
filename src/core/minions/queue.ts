@@ -965,6 +965,7 @@ export class MinionQueue {
       max_lease_until: string | null;
       future_lease_rows: string | number;
       recently_touched: string | number;
+      live_cycle_locks: string | number;
     }>(
       `WITH q AS (
          SELECT *
@@ -990,7 +991,12 @@ export class MinionQueue {
          (SELECT count(*) FROM owners WHERE status IN ('waiting','active','delayed','waiting-children','paused')) AS nonterminal_owner_rows,
          max(q.private_queue_lease_until)::text AS max_lease_until,
          count(*) FILTER (WHERE q.private_queue_lease_until > now()) AS future_lease_rows,
-         count(*) FILTER (WHERE q.updated_at > now() - interval '120 seconds') AS recently_touched
+         count(*) FILTER (WHERE q.updated_at > now() - interval '120 seconds') AS recently_touched,
+         (SELECT count(*) FROM gbrain_cycle_locks l
+           WHERE l.last_refreshed_at > now() - interval '5 minutes'
+             AND l.acquired_at <= (SELECT min(created_at) FROM q) + interval '60 seconds'
+             AND (l.id = 'gbrain-cycle'
+                  OR l.id = 'gbrain-cycle:' || (SELECT min(data->>'source_id') FROM q))) AS live_cycle_locks
        FROM q`,
       [queueName],
     );
@@ -1000,6 +1006,14 @@ export class MinionQueue {
     if (Number(r.active_healthy ?? 0) > 0 || Number(r.live_owner_rows ?? 0) > 0) {
       return 'live';
     }
+    const ownerIds = Array.isArray(r.owner_ids)
+      ? r.owner_ids
+      : (typeof r.owner_ids === 'string' ? JSON.parse(r.owner_ids) : []);
+    // A CLI dream has no owner job, renews its lease only from its drain, and can
+    // outlast the lease in its submit loop, so a worker start could cancel a live
+    // run's children. A cycle lock that can own the queue (the doctor's #4250 rule)
+    // keeps it live; a crashed cycle stops refreshing and is reapable 5 minutes later.
+    if (ownerIds.length === 0 && Number(r.live_cycle_locks ?? 0) > 0) return 'live';
     if (Number(r.metadata_rows ?? 0) === 0) return 'unowned';
     // Freshness guard BEFORE the owner-terminal fast path: any row touched in
     // the last 2 minutes (a 30s-cadence lease renewal, a claim, a child_done)
@@ -1009,9 +1023,6 @@ export class MinionQueue {
     // a genuinely crashed queue goes untouched and classifies orphan on the
     // next pass ≤2 minutes later.
     if (Number(r.recently_touched ?? 0) > 0) return 'live';
-    const ownerIds = Array.isArray(r.owner_ids)
-      ? r.owner_ids
-      : (typeof r.owner_ids === 'string' ? JSON.parse(r.owner_ids) : []);
     const ownerTerminal = ownerIds.length > 0 && Number(r.nonterminal_owner_rows ?? 0) === 0;
     if (ownerTerminal) return 'orphan';
     if (Number(r.future_lease_rows ?? 0) > 0) return 'live';

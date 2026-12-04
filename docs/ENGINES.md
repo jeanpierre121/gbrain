@@ -930,6 +930,16 @@ control work; only holds that use nothing but their own connection (migration
 DDL, concurrent index builds, backfill batches) may take a single
 connection.
 
+`GBRAIN_POOL_IDLE_S` sets how many seconds an idle pooled connection stays open
+(default 20). A resident process can set it to 0 to keep idle connections, so
+the first query after a pause does not reconnect. It takes whole seconds from 0
+to 2147483; any other value warns once and uses the default.
+
+`GBRAIN_LOCK_HOST` overrides the host identity in lock rows (default: the
+machine's hostname). Set it to a per-container id where containers share a
+hostname and PID, so a live holder in another container never reads as a dead
+local process. A `.env` file in the current directory cannot set it.
+
 Size the pooler for every process at once:
 
 ```

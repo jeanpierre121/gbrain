@@ -215,7 +215,7 @@ one keyword-only search (limit 3) the reflex rules would have missed, such as
 lowercase names or indirect references, and suppresses reflex injection when
 the probability is under `decide.slots.recall_needed.suppress_below` (0.10)
 and no exact alias hit exists. It has its own 250 ms deadline inside the
-400 ms turn budget, and the reflex block is never delayed or dropped because
+900 ms turn budget, and the reflex block is never delayed or dropped because
 of it. It sends prompts, so on Jev it needs `decide.egress.private allow`.
 
 ### dream triage (`triage`)

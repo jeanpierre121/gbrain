@@ -26,7 +26,7 @@ import type { GBrainConfig } from './config.ts';
 import { toEngineConfig } from './config.ts';
 import { createEngine } from './engine-factory.ts';
 import type { BrainEngine } from './engine.ts';
-import { inspectLock, tryAcquireDbLock } from './db-lock.ts';
+import { inspectLock, lockHostIdentity, tryAcquireDbLock } from './db-lock.ts';
 import { getPgliteMigrationLockPath } from './pglite-lock.ts';
 import { tryAcquireNativeLock } from './persistence/native-lock.ts';
 
@@ -159,7 +159,7 @@ async function acquirePostgres(config: GBrainConfig): Promise<MigrationOrchestra
     assertHeld: async () => {
       if (await handle.refresh()) return;
       const snapshot = await inspectLock(engine, MIGRATION_ORCHESTRATION_LOCK_ID).catch(() => null);
-      if (snapshot?.holder_pid === process.pid && snapshot.holder_host === hostname()) {
+      if (snapshot?.holder_pid === process.pid && snapshot.holder_host === lockHostIdentity()) {
         throw new MigrationLeaseLostError({
           holder_pid: snapshot.holder_pid,
           holder_host: snapshot.holder_host,

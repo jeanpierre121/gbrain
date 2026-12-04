@@ -65,7 +65,7 @@ turn_context request ──► briefEnabled (cached 5s, ≤50ms)
   legacy assembleTurnContext(maxBytes − 2048)   ◄── runs first, stands alone
         │
         ▼
-  turnBrief(prompt) until request start + 300 ms   ── stops issuing queries past the cutoff
+  turnBrief(prompt) until request start + 800 ms   ── stops issuing queries past the cutoff
         │      late or empty ─► legacy block alone
         ▼
   brief block + "\n\n" + legacy block ─► IPC write ─► onTurnContextDelivered:
@@ -181,8 +181,8 @@ private email does not leave the brain because its thread page is world.
   suppressed without reaching the model. Because the brief leads, the hook's
   cap trim does not cut a recorded item.
 - **Latency.** The legacy block is assembled first and stands on its own. The
-  brief runs after it, until 300 ms past request start on `turn_context`
-  (server budget 400 ms) and 650 ms on SessionStart (pack deadline 600 ms,
+  brief runs after it, until 800 ms past request start on `turn_context`
+  (server budget 900 ms) and 650 ms on SessionStart (pack deadline 600 ms,
   IPC backstop 800 ms). It checks the cutoff before each query, and a late
   brief is dropped. With the key off, the only added work is the cached
   config read.

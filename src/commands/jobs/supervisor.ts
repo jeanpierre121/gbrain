@@ -321,10 +321,9 @@ const STOP_WAIT_MS = 45_000;
  */
 async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: string, jsonMode: boolean): Promise<void> {
   const { existsSync, readFileSync } = await import('fs');
-  const { hostname } = await import('os');
   const { readSupervisorRun } = await import('../../core/minions/handlers/supervisor-audit.ts');
   const { supervisorLockId } = await import('../../core/minions/supervisor.ts');
-  const { inspectLock } = await import('../../core/db-lock.ts');
+  const { inspectLock, lockHostIdentity } = await import('../../core/db-lock.ts');
   const { processStartTime } = await import('../../core/pglite-lock.ts');
   const report = (payload: Record<string, unknown>, human: string, ok: boolean): never => {
     if (jsonMode) console.log(JSON.stringify(payload));
@@ -412,7 +411,7 @@ async function stopSupervisor(engine: BrainEngine, args: string[], pidFile: stri
   let lockReleased: boolean | null;
   try {
     const snap = await inspectLock(engine, supervisorLockId(queue));
-    lockReleased = !(snap && snap.holder_pid === supervisorPid && snap.holder_host === hostname());
+    lockReleased = !(snap && snap.holder_pid === supervisorPid && snap.holder_host === lockHostIdentity());
   } catch {
     lockReleased = null;
   }
