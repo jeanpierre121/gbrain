@@ -19,7 +19,7 @@
  * expired `embed-page:` rows.
  */
 import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
+import { lockHostIdentity } from './db-lock.ts';
 import type { BrainEngine } from './engine.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
@@ -90,7 +90,7 @@ export async function acquirePageEmbeddingLease(engine: BrainEngine, pageId: num
      ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id, holder_pid = EXCLUDED.holder_pid, holder_host = EXCLUDED.holder_host, acquired_at = now(),
        ttl_expires_at = EXCLUDED.ttl_expires_at, last_refreshed_at = now(), acquisition_token = EXCLUDED.acquisition_token
      WHERE gbrain_cycle_locks.ttl_expires_at < now()
-     RETURNING id`, [id, process.pid, hostname(), PAGE_EMBEDDING_LEASE_TTL_MINUTES, token])).length > 0;
+     RETURNING id`, [id, process.pid, lockHostIdentity(), PAGE_EMBEDDING_LEASE_TTL_MINUTES, token])).length > 0;
   const bound = Math.min(opts.deadline ?? Infinity, Date.now() + (pageEmbeddingLeaseProbe.waitBoundMs ?? PAGE_EMBEDDING_LEASE_TTL_MINUTES * 60_000));
   for (let waitMs = 50; !await take(); waitMs = Math.min(waitMs * 2, LEASE_WAIT_MAX_MS)) {
     pageEmbeddingLeaseProbe.contended?.(pageId);

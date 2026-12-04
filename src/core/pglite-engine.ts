@@ -77,11 +77,10 @@ import {
   isNovelDimension, isBackdatedObservation, ONTOLOGY_SUPERSEDE_GUARD,
 } from './chronicle/ontology.ts';
 import { logBatchRetry as auditLogBatchRetry, logBatchExhausted as auditLogBatchExhausted } from './audit/batch-retry-audit.ts';
-import { supportsHnswIterativeScan } from './vector-index.ts';
 import { searchIndexWalk, searchVectorPool, readVectorPool, type VectorPoolAttempt } from './search/vector-pool.ts';
 import { beforePlannerRead, plannerRead } from './planner-stats.ts';
-import { buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount } from './search/vector-statement.ts';
-import { withVectorSettings } from './search/vector-settings.ts';
+import { buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount } from './search/vector-statement.ts';
+import { readVectorSupport, forgetVectorSupport, withVectorSettings } from './search/vector-settings.ts';
 import { PGLITE_SCHEMA_SQL, getPGLiteSchema } from './pglite-schema.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
@@ -798,6 +797,7 @@ export class PGLiteEngine implements BrainEngine {
       }
       return this._connectPromise ?? undefined;
     }
+    forgetVectorSupport(this);
     this.vectorIterativeScan = undefined;
     const opening = this._connectInternal(config).then(async () => {
       try {
@@ -855,6 +855,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!this._db || !lock?.acquired || !this._savedConfig?.database_path) {
       throw new Error('closeRetainingLock needs an open persistent datastore that holds its kernel lock');
     }
+    forgetVectorSupport(this);
     this.vectorIterativeScan = undefined;
     this._disconnectRequested = true;
     const work = this._closeInternal({ retainLock: true });
@@ -1033,6 +1034,7 @@ export class PGLiteEngine implements BrainEngine {
   }
 
   async disconnect(): Promise<void> {
+    forgetVectorSupport(this);
     this.vectorIterativeScan = undefined;
     if (this._disconnectCall) return this._disconnectCall;
     if (this._closePoison) throw this._closePoison;
@@ -1717,15 +1719,9 @@ export class PGLiteEngine implements BrainEngine {
     // Same statement as postgres-engine (search/vector-statement.ts); the
     // PGLite dialect adds the timeline `stale` flag and has no exact fallback.
     const stmt = buildVectorSearchStatement({ dialect: 'pglite', embedding, limit, offset: opts?.offset || 0, opts, scope: await this.vectorScope(opts) });
-    this.vectorIterativeScan ??= this.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL)
-      .then(rows => supportsHnswIterativeScan(rows[0]?.extversion));
-    const probe = this.vectorIterativeScan;
-    let iterative: boolean;
-    try { iterative = await probe; }
-    catch (error) {
+    const iterative = await (this.vectorIterativeScan ??= readVectorSupport(this, probe => {
       if (this.vectorIterativeScan === probe) this.vectorIterativeScan = undefined;
-      throw error;
-    }
+    }));
     const attempt = ({ innerLimit: requested, maxScanTuples, indexWalk, scopeScan }: VectorPoolAttempt) => this.db.transaction(async tx => withVectorSettings(
       async (sql, values) => (await tx.query<Record<string, unknown>>(sql, values)).rows, iterative, requested, maxScanTuples, async () => {
         const bound = [...stmt.params];
@@ -2502,7 +2498,7 @@ export class PGLiteEngine implements BrainEngine {
     source_id: string,
     entitySlug: string,
     factText: string,
-    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: import('./engine.ts').FactAttribution | null },
+    opts?: { k?: number; embedding?: Float32Array; embeddingModel?: string | null; arm?: 'keyword'; attributedTo?: import('./engine.ts').FactAttribution | null; excludeMemberPages?: boolean; onlyPage?: string },
   ): Promise<FactRow[]> {
     return factsImpl.findCandidateDuplicates(unscopedExecutor(this.engineSql, 'facts: unscoped on master (EO4 inventory)'), source_id, entitySlug, factText, opts);
   }

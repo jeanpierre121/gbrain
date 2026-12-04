@@ -178,8 +178,11 @@ reads `unknown` for a fact kept only in its entity page's facts fence. `valid`
 starts at the fact's `valid_from`: `remember` sets it from its `valid_from`
 parameter (when the fact was said or became true). A `valid_from` that only
 records the write time (within a minute of `created_at`) reads `unknown`, so a
-header never presents when a fact was written as when it became true. An open
-validity end reads `unknown`. The setting
+header never presents when a fact was written as when it became true. A validity
+bound with a time of day (anything but midnight UTC) adds it, as
+`2026-03-01 14:05 UTC` (recall's header uses `brain.timezone` when set; the
+`query` facts block always uses UTC), so two facts of one day
+keep their order. An open validity end reads `unknown`. The setting
 applies to `search`, `query`, `recall`, `think` and `assemble_evidence`.
 
 ### Tail trim

@@ -120,13 +120,6 @@ export interface ConversationMessage {
   /** ISO 8601 timestamp parsed from the rendered message line. */
   timestamp: string;
   text: string;
-  /**
-   * Fork carry (run/full-facts): message direction when the page format
-   * carries it (email-collector threads: `sent` by the brain owner,
-   * `received`). Rendered next to the speaker so the extractor can tell the
-   * owner's statements from inbound claims.
-   */
-  direction?: 'sent' | 'received';
 }
 
 /** One bounded extraction window: whole turns (or pieces) from one eligible gap group. */
@@ -147,11 +140,4 @@ export interface SplitSegmentsOpts {
   maxChars?: number;
   /** Page title rendered into every window header; counted against `maxChars`. */
   pageTitle?: string;
-  /**
-   * Fork carry (run/full-facts): minimum original messages a gap group
-   * needs. Default MIN_SEGMENT_MESSAGES. The email-collector path passes 1
-   * for a thread the owner took part in (a lone reply weeks later is still
-   * an episode) and Infinity for one that does not qualify.
-   */
-  minMessages?: number;
 }

@@ -116,6 +116,30 @@ describe('doctor supervisor_singleton under a hostname label change (PR #6463)',
   });
 });
 
+describe('doctor supervisor_singleton with GBRAIN_LOCK_HOST', () => {
+  const IDENTITY = 'lock-host-example';
+  async function seedSupervisorThatRanWithTheVariable(): Promise<void> {
+    const pidFile = join(pidDir, 'supervisor.pid');
+    await withEnv({ GBRAIN_LOCK_HOST: IDENTITY }, () => writeFileSync(pidFile, pidFileContents(process.pid)));
+    started(pidFile);
+    await lock(process.pid, IDENTITY);
+  }
+
+  test('doctor run without the variable reads the holder as the one supervisor', async () => {
+    await seedSupervisorThatRanWithTheVariable();
+    const check = await withEnv({ GBRAIN_LOCK_HOST: undefined }, () => singleton());
+    expect(check?.status).toBe('ok');
+    expect(String(check?.message)).not.toContain('A second supervisor may be running');
+  });
+
+  test('doctor run with the variable compares the identity, so it reports no host label drift', async () => {
+    await seedSupervisorThatRanWithTheVariable();
+    const check = await withEnv({ GBRAIN_LOCK_HOST: IDENTITY }, () => singleton());
+    expect(check?.status).toBe('ok');
+    expect(check?.details).not.toHaveProperty('host_label_drift');
+  });
+});
+
 const linuxOnly = process.platform === 'linux' ? describe : describe.skip;
 linuxOnly('jobs supervisor stop keeps the recycled-pid fence under the three-line PID file', () => {
   test('a live pid whose start time differs from line 2 is never signaled, hostname line present', async () => {

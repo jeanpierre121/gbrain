@@ -9,7 +9,6 @@ import { withFactDateHeaders } from '../search/evidence-date.ts';
 import { fenceTranscriptRows, neutralizeTranscriptRows, quoteFacts } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
-import { readableFactVisibilities } from '../facts/reader-trust.ts';
 /**
  * Hot-memory (facts) operation cluster — pure move from operations.ts
  * (v0.46.x tranche 3): extract_facts, the extended `recall` verb, the
@@ -55,6 +54,7 @@ import { stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
+import { callerSessionKey } from '../access/member-facts.ts';
 import { parseQuestionParam, questionRecallNotices, rankFactsByQuestion, recallHintNotice, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
@@ -356,10 +356,10 @@ const recall: Operation = {
     // Visibility filter: remote callers see world-only unless their token
     // grants elevated visibility (future-proofing; v0.31 ships world-only
     // for remote, all for local CLI).
-    // Fork carry (run/full-facts): the stdio owner opt-in
-    // (facts.trust_local_reads → ctx.trustedFactReads) also reads private
-    // facts; see ../facts/reader-trust.ts.
-    const visibility = readableFactVisibilities(ctx);
+    const visibility =
+      ctx.remote === false
+        ? undefined
+        : ['world'] as ('private' | 'world')[];
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote); // #4352: fact and page arms alike
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust }); // #5575 floor + quarantine/rederive hiding
@@ -1029,8 +1029,8 @@ const delta: Operation = {
     // for the trusted CLI/hook lane, gated on STRICT ctx.remote === false —
     // anything else (true, undefined via cast bypass) is remote. Remote callers
     // use their auth client id; an auth-LESS or blank-id remote (stdio MCP)
-    // gets the shared 'remote' sentinel — never collapsed into 'local'.
-    const clientId = ctx.remote === false ? null : ctx.auth?.clientId?.trim() || 'remote';
+    // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
+    const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
     const includePrivate = p.include_private === true && ctx.remote === false;
     const budgetTokens =
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0

@@ -57,11 +57,7 @@ export const MAX_PAGE_SEGMENT_GAP_MINUTES = 10_080;
 const MIN_PIECE_CHARS = 32;
 
 export function renderConversationLine(m: ConversationMessage): string {
-  // Fork carry: direction, when known, sits next to the speaker
-  // (`Sam Example [sent] (2026-06-18T07:46:32.000Z): ...`), so an inbound
-  // email with a spoofed display name reads as a received claim.
-  const direction = m.direction ? ` [${m.direction}]` : '';
-  return `${m.speaker}${direction} (${m.timestamp}): ${m.text}`;
+  return `${m.speaker} (${m.timestamp}): ${m.text}`;
 }
 
 export function renderConversationHeader(pageTitle: string, participants: readonly string[], startIso: string, endIso: string): string {
@@ -156,8 +152,6 @@ export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
   const maxChars = opts.maxChars ?? SEGMENT_TEXT_CHAR_LIMIT;
   const pageTitle = opts.pageTitle ?? '';
   const sinceMs = opts.sinceIso ? Date.parse(opts.sinceIso) : NaN;
-  // Fork carry: callers (email threads) may lower or raise the per-group floor.
-  const minMessages = opts.minMessages ?? MIN_SEGMENT_MESSAGES;
   let lastTs: number | null = null;
   let groupMessages = 0;
   let cur: ConversationMessage[] = [];
@@ -166,7 +160,7 @@ export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
   const close = (out: TaggedWindow<Tag>[]) => {
     if (cur.length > 0) held.push({ seg: segmentOf(cur), tag: curTag as Tag });
     cur = [];
-    if (groupMessages >= minMessages) { out.push(...held); held = []; }
+    if (groupMessages >= MIN_SEGMENT_MESSAGES) { out.push(...held); held = []; }
   };
   const endGroup = (out: TaggedWindow<Tag>[]) => {
     close(out);
@@ -188,7 +182,7 @@ export function createWindowStream<Tag>(opts: SplitSegmentsOpts = {}) {
         if (cur.length === 0) curTag = tag;
         cur.push(part);
       }
-      if (groupMessages >= minMessages && held.length) { windows.push(...held); held = []; }
+      if (groupMessages >= MIN_SEGMENT_MESSAGES && held.length) { windows.push(...held); held = []; }
       return { accepted: true, startsGroup, windows };
     },
     end(): TaggedWindow<Tag>[] {

@@ -82,6 +82,42 @@ undo it. Only the compiled binary ignores a cwd `bunfig.toml`; run script-mode
 gbrain from directories you control, or use the release binary in untrusted
 checkouts.
 
+Hooks are the exception gbrain closes itself, because a harness runs them in
+the session's directory with nothing for you to approve. Every hook that
+`gbrain setup claude-code|codex` writes (the read-context and capture hooks,
+and the per-turn rule hook that `--instructions-only`, `gbrain connect
+--install` and `gbrain bootstrap harness` add) starts gbrain through
+`<gbrain config dir>/hook-launcher/gbrain-hook`. That launcher is a small
+POSIX `sh` script: it records the session directory in `GBRAIN_HOOK_CWD`,
+changes into its own directory and starts gbrain there, so Bun never reads the
+session directory's `bunfig.toml` or `.env`. Its directory holds only the
+launcher; if anything else appears there, the launcher refuses to start gbrain
+and prints one line to stderr. `gbrain post-upgrade` moves hooks written
+before the launcher onto it (for `gbrain setup codex`'s hooks it prints the
+setup command instead, since that rewrite re-trusts them), `gbrain setup`
+rewrites them on its next run, and
+`gbrain doctor` (`harness_wiring`, code `hook_session_cwd`) flags any that are
+left. The stdio MCP server gets the same treatment, since the harness starts
+it in the session's directory too (#8426): `gbrain setup` and `gbrain
+bootstrap hooks` register `command: <hook launcher>`, `args: [<gbrain>, serve,
+…]`, and `gbrain serve` reads `.gbrain-source` and the upload root from
+`GBRAIN_HOOK_CWD` without changing its own directory. So do the hooks from
+`gbrain bootstrap hooks`, `gbrain bootstrap harness` and its Codex
+`SessionEnd` capture, and the gbrain plugins' per-turn hook, whose
+`.agents/gbrain-launcher` changes into the plugin directory first (#8428).
+`gbrain post-upgrade` rewrites only a user-scope `gbrain setup claude-code`
+MCP entry setup still owns, under setup's lock; every Codex entry and every
+`gbrain bootstrap` entry is named with the command that rewrites it, because
+those writers re-trust Codex hooks or run from the workspace. A project-scope
+`.mcp.json` and committed `.claude/settings.json` hooks belong to the
+repository and stay PATH-resolved.
+
+The hook's own git probes in the bootstrapped workspace run with
+`-c core.fsmonitor=false`, and a session anywhere other than the workspace the
+install receipt names runs no git at all (#8427): a `.git/config` from an
+extracted archive or shared folder could otherwise name a command `git status`
+runs.
+
 **The trust boundary.** Security-relevant variables are honored from your
 shell environment, from a service `EnvironmentFile`, and from
 `~/.gbrain/.env` (the operator-owned secrets file). They are **never** honored
@@ -129,7 +165,10 @@ for their own subtree. This costs nothing when the working directory has no
   code-loading `GBRAIN_GUARDRAILS_MODULE`, `GBRAIN_PLUGIN_PATH`; exec-target
   `GBRAIN_CLAUDE_CLI_BIN`, `GBRAIN_CLAUDE_CLI_HERMETIC_CONFIG`,
   `GBRAIN_JOB_CHILD_CLI`, `GBRAIN_BIN_OVERRIDE`; root/registry redirect
-  `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the brain connection string
+  `GBRAIN_HOME`, `GBRAIN_MOUNTS_PATH`; the lock identity `GBRAIN_LOCK_HOST`
+  (a planted value changes which lock holders read as local); the pool timeouts
+  `GBRAIN_POOL_IDLE_S` and `GBRAIN_POOL_MAX_LIFETIME_S`; the brain
+  connection string
   `GBRAIN_DATABASE_URL` (a cwd `.env` would retarget every hook, query and
   write at a database it names — the `DATABASE_URL` value guard covers only
   the bare name) and the OAuth relay `GBRAIN_OAUTH_RELAY_URL`; posture-widening

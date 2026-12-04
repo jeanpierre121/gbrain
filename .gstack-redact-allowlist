@@ -1,0 +1,3 @@
+# Benign placeholder PostgreSQL URLs in test/read-pool-pipeline-6543.test.ts
+postgresql://u:p@db.example.invalid:5432
+postgresql://u:p@127.0.0.1:${port}

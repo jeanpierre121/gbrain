@@ -74,6 +74,7 @@ import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
+import { spentCapGate } from './synthesize-cap-gate.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance.ts';
@@ -723,7 +724,8 @@ async function runPhaseSynthesizeInner(
     const childMaxOutputTokens = resolveMaxOutputTokens(undefined, await engine.getConfig('agent.max_output_tokens').catch(() => null), config.model);
 
     const breaker = await loadDreamBreaker(engine);
-    // Admission-quota latch: once a submit is rejected, every later transcript
+    const capSkips = await spentCapGate(engine, synthesisIdentity, capActive && submittedToday >= dailyCap);
+    // Once a submit is rejected, every later transcript
     // this run would be rejected too — record one skip per remaining file
     // without hammering the queue.
     let quotaHit = false;
@@ -794,41 +796,12 @@ async function runPhaseSynthesizeInner(
         continue;
       }
 
-      const refusal = breaker && dreamBreakerRefusal(breaker,
-        `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`);
+      const fileKey = `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
+      const refusal = breaker && dreamBreakerRefusal(breaker, fileKey);
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
-
-      // Fork carry (run/full-facts): cap already exhausted: decide BEFORE
-      // chunking. splitTranscriptByBudget
-      // tokenizes the whole transcript (seconds each on a WASM tokenizer), and
-      // the per-file cap check below needs the chunk count only to name the
-      // coalescible keys; when the cap is spent and no coalescible row exists
-      // for this file, the answer is a skip whatever the chunk count. On a
-      // ~600-transcript corpus with cap 8 this tail was ~40 min of pure
-      // chunking after the last submit, long enough for the children's queue
-      // lease to expire before the drain (2026-09-03). A file that already has
-      // a coalescible row keeps the exact per-chunk accounting below.
-      if (capActive && submittedToday >= dailyCap) {
-        const keyPrefix =
-          `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
-          `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
-        let coalescible = 0;
-        try {
-          const rows = await engine.executeRaw<{ n: number }>(
-            `SELECT COUNT(*)::int AS n FROM minion_jobs
-              WHERE idempotency_key LIKE $1
-                AND status NOT IN ('cancelled', 'dead')`,
-            [`${keyPrefix}%`],
-          );
-          coalescible = rows[0]?.n ?? 0;
-        } catch { /* fail-open like the cap count itself: fall through to the chunked check */ }
-        if (coalescible === 0) {
-          skipReports.push({
-            filePath: t.filePath,
-            reason: `daily_cap_reached: ${submittedToday}/${dailyCap}`,
-          });
-          continue;
-        }
+      if (capActive && submittedToday >= dailyCap && await capSkips(fileKey)) {
+        skipReports.push({ filePath: t.filePath, reason: `daily_cap_reached: ${submittedToday}/${dailyCap}` });
+        continue;
       }
 
       const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);

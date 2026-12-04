@@ -684,14 +684,6 @@ export interface ExtractFactsOpts {
    * under the worker's 30s force-evict instead of running to completion.
    */
   signal?: AbortSignal;
-  /**
-   * Called every EXTRACT_FACTS_YIELD_EVERY pages inside the reconcile loop so
-   * a long run keeps refreshing the cycle lock and the Minion job lock
-   * (cycle.ts wraps both into one hook, the way synthesize/extract_atoms/
-   * patterns/consolidate already do). Hook errors are swallowed: a refresh
-   * hiccup must not fail the reconcile; the lock TTL stays the backstop.
-   */
-  yieldDuringPhase?: () => Promise<void>;
   /** Override the shared page-lock directory for deterministic tests. */
   pageLockRoot?: string;
   /**
@@ -701,9 +693,6 @@ export interface ExtractFactsOpts {
    */
   drain?: FactsReconcileDrainOpts;
 }
-
-/** Reconcile-loop cadence of `ExtractFactsOpts.yieldDuringPhase` (pages). */
-export const EXTRACT_FACTS_YIELD_EVERY = 25;
 
 export interface ExtractFactsResult {
   pagesScanned: number;
@@ -1104,11 +1093,6 @@ export async function runExtractFacts(
     // Drained pages follow the explicit ones, so the drain budget ends the walk.
     if (!explicit.has(slug) && Date.now() > drainDeadline) break;
     result.pagesScanned += 1;
-    // Fork carry (run/full-facts): keep the cycle lock and the Minion job
-    // lock fresh through a long reconcile.
-    if (opts.yieldDuringPhase && result.pagesScanned % EXTRACT_FACTS_YIELD_EVERY === 0) {
-      try { await opts.yieldDuringPhase(); } catch { /* hook errors are not fatal */ }
-    }
     revision = undefined;
     let outcome: PageOutcome;
     try {

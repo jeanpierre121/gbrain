@@ -14,7 +14,7 @@ import type {
   MinionJob, MinionJobInput, MinionJobStatus, InboxMessage, TokenUpdate,
   MinionQueueOpts, ChildDoneMessage, ChildOutcome, Attachment, AttachmentInput,
 } from './types.ts';
-import { rowToMinionJob, rowToInboxMessage, rowToAttachment } from './types.ts';
+import { rowToMinionJob, rowToInboxMessage, rowToAttachment, jobActorSql, NO_JOB_ACTOR, type JobActor } from './types.ts';
 import { WATCHDOG_SUSPECT_MARK, releaseWatchdogClaim, requeueCoRunnerStalls, unmarkedJobSql } from './watchdog-attribution.ts';
 export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
 import { coalesceOnIdempotencyKey, decideCoalesce, insertOrCoalesce } from './idempotency-coalesce.ts';
@@ -772,8 +772,8 @@ export class MinionQueue {
    *
    * Returns the *root* (the job matching id), not an arbitrary descendant.
    */
-  async cancelJob(id: number, opts?: { ownerClientId?: string }): Promise<MinionJob | null> {
-    const cancelled = await this.cancelJobs([id], opts?.ownerClientId ? { ownerClientId: opts.ownerClientId } : undefined);
+  async cancelJob(id: number, opts?: { ownerClientId?: string; ownerActor?: JobActor }): Promise<MinionJob | null> {
+    const cancelled = await this.cancelJobs([id], opts?.ownerClientId ? { ownerClientId: opts.ownerClientId, ownerActor: opts.ownerActor } : undefined);
     const root = cancelled.find(j => j.id === id);
     return root ?? null;
   }
@@ -994,10 +994,8 @@ export class MinionQueue {
          count(*) FILTER (WHERE q.updated_at > now() - interval '120 seconds') AS recently_touched,
          (SELECT count(*) FROM gbrain_cycle_locks l
            WHERE l.last_refreshed_at > now() - interval '5 minutes'
-             AND l.id LIKE 'gbrain-cycle%'
              AND l.acquired_at <= (SELECT min(created_at) FROM q) + interval '60 seconds'
              AND (l.id = 'gbrain-cycle'
-                  OR (SELECT min(data->>'source_id') FROM q) IS NULL
                   OR l.id = 'gbrain-cycle:' || (SELECT min(data->>'source_id') FROM q))) AS live_cycle_locks
        FROM q`,
       [queueName],
@@ -1008,20 +1006,14 @@ export class MinionQueue {
     if (Number(r.active_healthy ?? 0) > 0 || Number(r.live_owner_rows ?? 0) > 0) {
       return 'live';
     }
-    // A dream-inline queue belongs to a cycle, and a cycle holds a cycle lock
-    // that its refresher renews every ~50 s (cycle.ts LOCK_TTL_MS, 5 min).
-    // While a cycle lock that could OWN the queue is fresh, treat the queue
-    // as live even when its owner-less children carry a lapsed lease: a CLI
-    // `gbrain dream` renews the lease only once it reaches its inline drain,
-    // and its submit loop can outlast the lease, so a worker starting in
-    // between (a 15-minute drain tick on a containerized plane) reaped live
-    // children (2026-09-03). Ownership follows the doctor's #4250 rule: the
-    // lock was acquired at/before the queue's oldest row (60 s clock skew)
-    // and is the bare global lock or the queue's own source lock; a queue
-    // with no recorded source is possibly owned by any such lock (fail-safe:
-    // the reaper cancels jobs). A crashed cycle stops refreshing and the
-    // queue becomes reapable again 5 minutes later, the intended backstop.
-    if (Number(r.live_cycle_locks ?? 0) > 0) return 'live';
+    const ownerIds = Array.isArray(r.owner_ids)
+      ? r.owner_ids
+      : (typeof r.owner_ids === 'string' ? JSON.parse(r.owner_ids) : []);
+    // A CLI dream has no owner job, renews its lease only from its drain, and can
+    // outlast the lease in its submit loop, so a worker start could cancel a live
+    // run's children. A cycle lock that can own the queue (the doctor's #4250 rule)
+    // keeps it live; a crashed cycle stops refreshing and is reapable 5 minutes later.
+    if (ownerIds.length === 0 && Number(r.live_cycle_locks ?? 0) > 0) return 'live';
     if (Number(r.metadata_rows ?? 0) === 0) return 'unowned';
     // Freshness guard BEFORE the owner-terminal fast path: any row touched in
     // the last 2 minutes (a 30s-cadence lease renewal, a claim, a child_done)
@@ -1031,9 +1023,6 @@ export class MinionQueue {
     // a genuinely crashed queue goes untouched and classifies orphan on the
     // next pass ≤2 minutes later.
     if (Number(r.recently_touched ?? 0) > 0) return 'live';
-    const ownerIds = Array.isArray(r.owner_ids)
-      ? r.owner_ids
-      : (typeof r.owner_ids === 'string' ? JSON.parse(r.owner_ids) : []);
     const ownerTerminal = ownerIds.length > 0 && Number(r.nonterminal_owner_rows ?? 0) === 0;
     if (ownerTerminal) return 'orphan';
     if (Number(r.future_lease_rows ?? 0) > 0) return 'live';
@@ -1054,7 +1043,7 @@ export class MinionQueue {
    * every surface keyed on a reason prefix (jobs stats, doctor) would
    * silently report zero without this parameter.
    */
-  async cancelJobs(ids: number[], opts?: { reason?: string; rootStatuses?: MinionJobStatus[]; ownerClientId?: string }): Promise<MinionJob[]> {
+  async cancelJobs(ids: number[], opts?: { reason?: string; rootStatuses?: MinionJobStatus[]; ownerClientId?: string; ownerActor?: JobActor }): Promise<MinionJob[]> {
     if (ids.length === 0) return [];
     // opts.rootStatuses re-checks each ROOT id's status ATOMICALLY inside the
     // cancel UPDATE's CTE seed. The waiting-TTL sweep passes ['waiting'] to
@@ -1077,7 +1066,7 @@ export class MinionQueue {
           SELECT id, 0 AS d FROM minion_jobs
            WHERE id = ANY($1::int[])
              AND ($3::text[] IS NULL OR status = ANY($3::text[]))
-             AND ($4::text IS NULL OR data->>'__owner_client_id' = $4::text)
+             AND ($4::text IS NULL OR (data->>'__owner_client_id' = $4::text AND ${jobActorSql(5)}))
           UNION ALL
           SELECT m.id, descendants.d + 1
             FROM minion_jobs m
@@ -1099,7 +1088,7 @@ export class MinionQueue {
          WHERE id IN (SELECT id FROM descendants)
            AND status IN ('waiting','active','delayed','waiting-children','paused')
          RETURNING *`,
-        [ids, opts?.reason ?? null, rootStatuses, ownerClientId]
+        [ids, opts?.reason ?? null, rootStatuses, ownerClientId, ...(opts?.ownerActor ?? NO_JOB_ACTOR)]
       );
       if (rows.length === 0) return [];
 

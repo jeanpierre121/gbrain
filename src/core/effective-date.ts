@@ -157,6 +157,22 @@ export function formatBrainDay(value: Date | string | null | undefined, timeZone
   return dayInZone(d, timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC');
 }
 
+/**
+ * `formatBrainDay` plus the time of day, so two facts from the same day keep
+ * their order: a day-only date (exactly midnight UTC) renders as the day; any
+ * other instant renders `YYYY-MM-DD HH:MM <zone>` in `timeZone` (UTC when
+ * unset or invalid).
+ */
+export function formatBrainMoment(value: Date | string | null | undefined, timeZone?: string | null): string | null {
+  const day = formatBrainDay(value, timeZone);
+  if (!day) return null;
+  const d = value instanceof Date ? value : new Date(value!);
+  if (d.toISOString().endsWith('T00:00:00.000Z')) return day;
+  const zone = timeZone && isValidTimeZone(timeZone) ? timeZone : 'UTC';
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }).format(d);
+  return `${day} ${time} ${zone}`;
+}
+
 /** The instant a wall-clock time (held in `wall`'s UTC fields) names in `timeZone`, DST included. */
 function zonedWallTime(wall: Date, timeZone: string): Date {
   const format = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric',

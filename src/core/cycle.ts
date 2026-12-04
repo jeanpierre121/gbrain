@@ -1035,44 +1035,6 @@ function makeErrorFromException(e: unknown, fallbackClass = 'InternalError'): Ph
   };
 }
 
-/**
- * Fork carry (run/full-facts): one line per phase boundary on stderr (stdout
- * stays reserved for `--json` payloads), machine-stable so a log reader (the
- * brain-plane Modal runs) can time phases without parsing the report:
- *   `[cycle.phase] name=<phase> event=start`
- *   `[cycle.phase] name=<phase> event=end status=<status> duration_ms=<n>`
- * A no_brain_dir skip carries status=skipped with duration 0; a phase that
- * threw past containment (abort, lock steal) ends with status=throw.
- */
-export function formatPhaseLogLine(
-  phase: string,
-  event: 'start' | 'end',
-  status?: string,
-  durationMs?: number,
-): string {
-  if (event === 'start') return `[cycle.phase] name=${phase} event=start`;
-  return `[cycle.phase] name=${phase} event=end status=${status ?? 'ok'} duration_ms=${durationMs ?? 0}`;
-}
-
-function phaseLog(phase: string, event: 'start' | 'end', status?: string, durationMs?: number): void {
-  console.error(formatPhaseLogLine(phase, event, status, durationMs));
-}
-
-/** Fork carry: wraps a timed phase run with the `[cycle.phase]` start/end lines. */
-async function withPhaseLog<R extends { result: { status?: unknown }; duration_ms: number }>(phase: string, run: () => Promise<R>): Promise<R> {
-  phaseLog(phase, 'start');
-  const start = performance.now();
-  try {
-    const timed = await run();
-    const status = timed.result?.status;
-    phaseLog(phase, 'end', typeof status === 'string' ? status : 'ok', timed.duration_ms);
-    return timed;
-  } catch (e) {
-    phaseLog(phase, 'end', 'throw', Math.round(performance.now() - start));
-    throw e;
-  }
-}
-
 async function safeYield(hook?: () => Promise<void>) {
   if (!hook) return;
   try {
@@ -1542,11 +1504,6 @@ async function runPhaseExtractFacts(
   dryRun: boolean,
   changedSlugs?: string[],
   signal?: AbortSignal,
-  // Fork carry (run/full-facts): cycle-lock + Minion-lock refresh hook, fired
-  // every few pages inside the reconcile loop (see
-  // ExtractFactsOpts.yieldDuringPhase). Without it a long facts run outlived
-  // the cycle-lock TTL and came back as lock_stolen.
-  yieldDuringPhase?: () => Promise<void>,
 ): Promise<PhaseResult> {
   try {
     const { runExtractFacts } = await import('./cycle/extract-facts.ts');
@@ -1557,7 +1514,6 @@ async function runPhaseExtractFacts(
       sourceId,
       brainDir: brainDir ?? undefined,
       signal,
-      yieldDuringPhase,
     });
 
     // v0.35.5: phantom-redirect counters bubble up alongside the existing
@@ -2017,17 +1973,14 @@ async function runCycleUnscoped(
   const brainDir = opts.brainDir;
 
   // Skip result for a filesystem phase when the brain has no on-disk checkout.
-  const skipNoBrainDir = (phase: CyclePhase): PhaseResult => {
-    phaseLog(phase, 'end', 'skipped', 0);
-    return {
-      phase,
-      status: 'skipped',
-      duration_ms: 0,
-      summary: 'requires a local brain directory; this brain has no on-disk checkout '
-        + '(postgres/remote engine); pass --dir <path> to run filesystem phases',
-      details: { reason: 'no_brain_dir' },
-    };
-  };
+  const skipNoBrainDir = (phase: CyclePhase): PhaseResult => ({
+    phase,
+    status: 'skipped',
+    duration_ms: 0,
+    summary: 'requires a local brain directory; this brain has no on-disk checkout '
+      + '(postgres/remote engine); pass --dir <path> to run filesystem phases',
+    details: { reason: 'no_brain_dir' },
+  });
 
   // A1: canonical per-source scope for the DB-capable per-source phases
   // (extract_facts, extract_atoms, the calibration trio). Explicit --source
@@ -2246,7 +2199,7 @@ async function runCycleUnscoped(
   // synthesize_concepts still can't carry one (W6). Steal-free cycles behave
   // byte-identically to timePhase.
   // Phase containment (#5484): a failing phase returns a `fail` result so later phases run; abort, lease loss and budget exhaustion still stop the job.
-  const timePhase = async <T extends PhaseResult,>(fn: () => Promise<T>, phase: CyclePhase) => { await notifyPhaseStart(opts, phase, phases); return withPhaseLog(phase, () => timeContainedPhase({ engine, sourceId: cycleSourceId ?? 'default', signal: cycleSignal }, phase, fn)); };
+  const timePhase = async <T extends PhaseResult,>(fn: () => Promise<T>, phase: CyclePhase) => { await notifyPhaseStart(opts, phase, phases); return timeContainedPhase({ engine, sourceId: cycleSourceId ?? 'default', signal: cycleSignal }, phase, fn); };
   const racedTimePhase = <T extends PhaseResult,>(fn: () => Promise<T>, phase: CyclePhase) => raceStolen(timePhase(fn, phase));
 
   // #1972: reap dead-holder sync/cycle locks at cycle start — before the sync
@@ -2435,9 +2388,7 @@ async function runCycleUnscoped(
         });
       } else if (brainDir === null) {
         const { result, duration_ms } = await timePhase(async () => (await import('./cycle/connector-extract.ts')).runPhaseExtractDatabaseOnly(engine, { dryRun, sourceId: cycleSourceId, timeBudgetMs: CYCLE_STALE_DRAIN_BUDGET_MS }), 'extract');
-        // Fork carry (run/full-facts): keep the `fs_walk: no_brain_dir` detail
-        // the fork's null-dir drain reported, so log readers keep one shape.
-        phaseResults.push({ ...result, duration_ms, details: { ...result.details, fs_walk: 'no_brain_dir' } });
+        phaseResults.push({ ...result, duration_ms });
       } else {
         // If sync didn't run (phases exclude it) or failed, syncPagesAffected
         // is undefined → extract falls back to full walk (safe default).
@@ -2491,10 +2442,7 @@ async function runCycleUnscoped(
         const syncRanButFailed = syncAttempted && syncPagesAffected === undefined;
         const xfSlugs = syncRanButFailed ? [] : (sourceWindow?.slugs ?? syncPagesAffected);
         const { result, duration_ms } = await timePhase(() =>
-          runPhaseExtractFacts(engine, brainDir, xfSourceId, dryRun, xfSlugs, cycleSignal,
-            // Fork carry: the same closure synthesize/extract_atoms/patterns/
-            // consolidate get; refreshes the cycle lock and fires the caller's hook.
-            buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen)), 'extract_facts');
+          runPhaseExtractFacts(engine, brainDir, xfSourceId, dryRun, xfSlugs, cycleSignal), 'extract_facts');
         result.duration_ms = duration_ms;
         phaseResults.push(result);
         progress.finish();

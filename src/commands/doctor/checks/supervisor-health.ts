@@ -156,8 +156,6 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
         ? lastStarted.pid_file
         : DEFAULT_PID_FILE;
       const { pid: localPid, host: pidfileHost } = readSupervisorPid(pidFilePath);
-      // Fork carry (run/full-facts): lock rows carry lockHostIdentity()
-      // (GBRAIN_LOCK_HOST), so the singleton compare uses it too.
       const localHost = lockHostIdentity();
 
       // Read the DB singleton lock holder for this queue.

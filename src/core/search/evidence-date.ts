@@ -6,9 +6,11 @@
  * Header grammar (fixed, one line, parsed by agents and eval harnesses):
  *
  *   page block:  [observed 2026-03-05]
- *   fact:        [observed unknown; valid 2026-03-01 to unknown]
+ *   fact:        [observed unknown; valid 2026-03-01 14:05 UTC to unknown]
  *
- * Each date is YYYY-MM-DD or the literal `unknown`. `observed` is when the
+ * Each date is YYYY-MM-DD or the literal `unknown`; a fact's validity bound
+ * that carries a time of day (anything but midnight UTC) adds `HH:MM <zone>`,
+ * so two facts from the same day keep their order. `observed` is when the
  * source text was written or said (date grounding's observation time,
  * #6020): the page's filename/slug date,
  * frontmatter `date`, `published` or a created key, in effective-date
@@ -25,7 +27,7 @@
  * the same day. The header's `observed` is when the text was written or
  * said, never the event date think shows as content date.
  */
-import { computeEffectiveDate, formatBrainDay } from '../effective-date.ts';
+import { computeEffectiveDate, formatBrainDay, formatBrainMoment } from '../effective-date.ts';
 
 export const EVIDENCE_DATE_HEADER_KEY = 'search.evidence_date_header';
 /** GBRA-205: with the date header on, a page block's header line also carries its title (default off). */
@@ -75,8 +77,8 @@ export function factDateHeader(
 ): string {
   const writeTimeDefault = fact.valid_from && fact.created_at
     && Math.abs(new Date(fact.valid_from).getTime() - new Date(fact.created_at).getTime()) < WRITE_TIME_DEFAULT_MS;
-  const from = (writeTimeDefault ? null : formatBrainDay(fact.valid_from, timeZone)) ?? UNKNOWN_DATE;
-  const until = formatBrainDay(fact.valid_until, timeZone) ?? UNKNOWN_DATE;
+  const from = (writeTimeDefault ? null : formatBrainMoment(fact.valid_from, timeZone)) ?? UNKNOWN_DATE;
+  const until = formatBrainMoment(fact.valid_until, timeZone) ?? UNKNOWN_DATE;
   return `[observed ${observed ?? UNKNOWN_DATE}; valid ${from} to ${until}]`;
 }
 
