@@ -27,20 +27,6 @@ export interface ConversationWindowRun {
   signal: AbortSignal | undefined;
   /** Injected per-segment extractor (BrainBench decision 15); undefined runs the production fail-hard extractor. */
   extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
-  /** Fork carry (run/full-facts): the --model extractor override; null or undefined uses facts.extraction_model. */
-  model?: string | null;
-  /** Fork carry (run/full-facts): save-time raw-slug folding onto existing people/ or companies/ siblings. */
-  slugFold?: ConversationSlugFold;
-}
-
-/**
- * Fork carry (run/full-facts): how a run folds raw entity slugs at save time. `fallback` is the
- * resolveExtractedEntitiesForSave foldFallback hook (a fallback_slugify result stays parented only when it is, or
- * folds onto, a prefixed people/ or companies/ slug); `save` folds each row's entity_slug. Both count on the run.
- */
-export interface ConversationSlugFold {
-  fallback: (rawSlug: string) => string | null | undefined;
-  save: (slug: string | null) => string | null;
 }
 
 /**
@@ -78,7 +64,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
   const input: ExtractInput = { turnText: text, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
-    entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(run.model ? { model: run.model } : {}) };
+    entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP };
   if (run.extractor) {
     extracted = await run.extractor(input);
   } else {
@@ -96,12 +82,11 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const resolution = await resolveExtractedEntitiesForSave(run.engine, run.sourceId, extracted, (raw, message) => {
     process.stderr.write(`[extract-conversation-facts] ${page.slug} segment ${seg.startIso}..${seg.endIso} `
       + `entity resolution failed for ${JSON.stringify(raw)}: ${message}; preserving fact without an entity target\n`);
-  }, run.slugFold?.fallback);
+  });
   if (extracted.length === 0) return { extracted: 0, rows: [], resolution };
   const visibility = await tightenToStoredPage(run.engine, run.sourceId, run.factVisibility, page);
   const rows = await inferConversationSubjects(run.engine, run.sourceId, visibility, extracted.map((fact, i) => ({ // #6764
     ...fact, visibility,
-    ...(run.slugFold ? { entity_slug: run.slugFold.save(fact.entity_slug) } : {}),
     row_num: rowNum + i,
     source_markdown_slug: page.slug,
     source: CONVERSATION_FACTS_SOURCE_PREFIX,

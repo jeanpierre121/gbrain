@@ -135,7 +135,7 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
     const { DEFAULT_PID_FILE, supervisorLockId, classifySupervisorSingleton } = await import('../../../core/minions/supervisor.ts');
     const { readSupervisorEvents } = await import('../../../core/minions/handlers/supervisor-audit.ts');
     const { readSupervisorPid } = await import('../../../core/minions/supervisor-pid.ts');
-    const { lockHostIdentity } = await import('../../../core/db-lock.ts');
+    const { hostname } = await import('os');
 
     const events = readSupervisorEvents({ sinceMs: 24 * 60 * 60 * 1000 });
     const lastStarted = events.filter(e => e.event === 'started').pop() as
@@ -156,9 +156,7 @@ async function runSupervisor(ctx: DoctorContext): Promise<Check[]> {
         ? lastStarted.pid_file
         : DEFAULT_PID_FILE;
       const { pid: localPid, host: pidfileHost } = readSupervisorPid(pidFilePath);
-      // Fork carry (run/full-facts): lock rows carry lockHostIdentity()
-      // (GBRAIN_LOCK_HOST), so the singleton compare uses it too.
-      const localHost = lockHostIdentity();
+      const localHost = hostname();
 
       // Read the DB singleton lock holder for this queue.
       const lockRows = await engine.executeRaw<{ holder_pid: number; holder_host: string; live: boolean }>(

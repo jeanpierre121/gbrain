@@ -340,8 +340,6 @@ const find_trajectory: Operation = {
       entitySlug: p.entity_slug,
       ...scope,
       remote: ctx.remote !== false, // fail-closed: anything not strictly false is untrusted (CLAUDE.md invariant)
-      // Fork carry (run/full-facts): stdio owner opt-in (facts.trust_local_reads); see facts/reader-trust.ts.
-      trustedFactReads: ctx.trustedFactReads === true,
       excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
       metric,
       kind,

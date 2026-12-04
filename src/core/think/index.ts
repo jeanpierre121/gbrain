@@ -145,9 +145,9 @@ export interface RunThinkOpts {
   /**
    * v0.40.2.0 — scalar projection of `OperationContext.remote`. Trajectory
    * queries apply the `visibility='world'` filter unless this is strictly
-   * `false` (fail-closed, facts/reader-trust.ts). Every trusted caller (CLI,
-   * dream cycle) passes `remote: false` explicitly; omitting it degrades
-   * trajectory injection to world-only rows.
+   * `false` (FAIL-CLOSED). Every trusted caller (CLI, dream cycle) passes
+   * `remote: false` explicitly; omitting it degrades trajectory injection
+   * to world-only rows.
    */
   remote?: boolean;
   /**
