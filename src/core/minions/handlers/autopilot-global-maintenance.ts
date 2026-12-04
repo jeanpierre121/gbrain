@@ -1,6 +1,7 @@
 /**
  * `autopilot-global-maintenance` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import type { CycleReport, PhaseResult } from '../../cycle.ts';
@@ -175,46 +176,21 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     const cycle = await import('../../cycle.ts');
     const { MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } = cycle;
     const runCycle = deps.runCycle ?? cycle.runCycle;
-    // Fork carry (run/full-facts): same brain-dir contract as the
-    // autopilot-cycle handler (src/core/brain-dir.ts): an explicit repoPath
-    // must exist (else the job fails with the reason), the global
-    // sync.repo_path is used only when it exists on disk, else null →
-    // filesystem phases skip.
-    const { resolveBrainDir } = await import('../../brain-dir.ts');
-    const explicitRepoPath: string | null = typeof job.data.repoPath === 'string'
+    // #7630: a relative path names whatever directory the worker runs from, so it is no checkout.
+    const configured: string | null = typeof job.data.repoPath === 'string'
       ? job.data.repoPath
-      : null;
-    const brainDirResolution = await resolveBrainDir(engine, explicitRepoPath, undefined, { explicitMustBeAbsolute: true });
-    if (brainDirResolution.reason === 'explicit_missing') {
-      throw new Error(`autopilot-global-maintenance: repoPath does not exist: ${explicitRepoPath} (brain_dir: explicit_missing)`);
-    }
-    const repoPath: string | null = brainDirResolution.dir;
+      : (await engine.getConfig('sync.repo_path')) ?? null;
+    const repoPath = configured && isAbsolute(configured) ? configured : null;
 
     // #4250: queued maintenance payloads are machine-authored too — intersect
     // with MAINTENANCE_PHASES so a stale (or remote-submitted) payload can't
     // run source-scoped phases through the global lane, symmetric with the
     // per-source normalization in the autopilot-cycle handler.
-    // Fork carry (run/full-facts): fail CLOSED when the payload names phases
-    // and none of them is a maintenance phase. Upstream's empty intersection
-    // substitutes the FULL list, so a bogus or source-scoped payload silently
-    // runs every mixed and global phase (LLM phases included) through the
-    // global lane. The full list is the default only when no phases were
-    // requested at all.
     const maintenanceSet = new Set<string>(MAINTENANCE_PHASES);
-    const requestedPhases: string[] | undefined = Array.isArray(job.data.phases)
-      ? (job.data.phases as unknown[]).filter((p): p is string => typeof p === 'string')
-      : undefined;
-    const rejectedPhases = requestedPhases ? requestedPhases.filter((p) => !maintenanceSet.has(p)) : [];
-    const acceptedPhases = requestedPhases ? requestedPhases.filter((p) => maintenanceSet.has(p)) : undefined;
-    if (acceptedPhases !== undefined && acceptedPhases.length === 0) {
-      return {
-        partial: false,
-        status: 'skipped',
-        report: { reason: 'no_valid_phases', rejected: rejectedPhases, requested: requestedPhases },
-        brain_dir_reason: brainDirResolution.reason,
-      };
-    }
-    const phases = (acceptedPhases ?? MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
+    const requested = Array.isArray(job.data.phases)
+      ? (job.data.phases as string[]).filter((p) => maintenanceSet.has(p))
+      : MAINTENANCE_PHASES;
+    const phases = (requested.length > 0 ? requested : MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
 
     const progress = await readGlobalMaintenanceProgress(engine);
     const save = async () => {
@@ -455,8 +431,6 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       partial: report.status === 'partial' || report.status === 'failed',
       status: report.status,
       report,
-      brain_dir_reason: brainDirResolution.reason,
-      ...(rejectedPhases.length > 0 ? { phases_rejected: rejectedPhases } : {}),
       ...(streaks.length > 0 ? { phase_streaks: streaks } : {}),
       ...(stampedPast.length > 0 ? { pass_completed_with_failing_phase: stampedPast } : {}),
     };

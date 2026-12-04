@@ -24,6 +24,8 @@ import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, queryTerms, scor
 import { pageReadFilter } from './read-policy-sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader } from './evidence-date.ts';
+import { formatBrainMoment } from '../effective-date.ts';
+import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
 import { factsFromQuotedPages } from './transcript-quote.ts';
@@ -69,6 +71,10 @@ export function hasTemporalCue(query: string): boolean {
 
 export interface FactsArmScope {
   sourceId?: string; sourceIds?: string[]; remote: boolean;
+  /** The caller's vector scan mode (resolveHnswIterativeScan): sizes hnsw.ef_search to the cosine depth, as recall does. */
+  hnswIterativeScan?: HnswIterativeScanMode;
+  /** Called when a fact read fails, so the caller reports degraded `facts_unavailable` instead of pages that look complete. */
+  onUnavailable?: () => void;
   /** #5575 read floor and activation control, applied in the candidate SQL like every retrieval arm. */
   minTrust?: TrustTier; suppressFlagged?: boolean;
 }
@@ -79,11 +85,11 @@ async function poolScope(engine: BrainEngine, scope: FactsArmScope): Promise<Fac
   return { ...scope, excludePrivate: await resolveExcludePrivatePages(engine, scope.remote) };
 }
 
-const day = (v: Date | string | null) => (v ? new Date(v).toISOString().slice(0, 10) : null);
 
 /** The active facts that match `query`, newest valid_from first (at most MAX_FACT_ROWS). */
 export async function matchQueryFacts(engine: BrainEngine, query: string, scope: FactsArmScope, queryEmbedding?: Float32Array | null): Promise<FactCandidate[]> {
-  const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding, { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS } });
+  const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, scope), queryEmbedding,
+    { depth: { keyword: 50, cosine: 10, entity: MAX_FACT_ROWS }, hnswIterativeScan: scope.hnswIterativeScan });
   const terms = queryTerms(query);
   const matched = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
   return candidates
@@ -93,8 +99,8 @@ export async function matchQueryFacts(engine: BrainEngine, query: string, scope:
 }
 
 function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, fromQuotedPage: boolean): SearchResult {
-  const from = day(f.valid_from);
-  const until = day(f.valid_until);
+  const from = formatBrainMoment(f.valid_from);
+  const until = formatBrainMoment(f.valid_until);
   const args: Record<string, string> = f.entity_slug ? { entity: f.entity_slug } : { grep: f.fact.slice(0, 60) };
   if (f.source_id !== 'default') args.source_id = f.source_id;
   return {
@@ -154,6 +160,7 @@ export function factRowOutput<T extends Partial<SearchResult>>(row: T): T {
 export interface FactsArmOpts extends FactsArmScope {
   /** The caller's page read policy: a fact's entity page is named (`page_slug`) only when the caller may read it. */
   readScope?: PageReadScope;
+  reservePool?: () => ReturnType<typeof collectFactCandidates>;
   tokenBudget?: number;
   queryEmbedding?: Float32Array | null;
   /** The caller's row count (explicit limit or the mode's default), read only when a fact matches. */
@@ -164,7 +171,8 @@ export interface FactsArmOpts extends FactsArmScope {
  * The facts arm: matched facts appended as rows in spare capacity only (free
  * slots under the caller's row count, and what the pages leave of the token
  * budget), so no page row is ever displaced; superseded page claims stamped.
- * No match, no spare capacity or any error: the results unchanged.
+ * No match or no spare capacity: the results unchanged. An error: the results
+ * unchanged and `onUnavailable` called.
  */
 export async function applyFactsArm(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
   try {
@@ -187,6 +195,7 @@ export async function applyFactsArm(engine: BrainEngine, query: string, results:
     await stampSupersededClaims(engine, merged, facts).catch(() => undefined);
     return merged;
   } catch {
+    opts.onUnavailable?.();
     return results;
   }
 }
@@ -210,8 +219,8 @@ const FACTS_BLOCK: ReservePolicy = { share: QUERY_FACTS_BLOCK_SHARE, maxRows: MA
  * date, admitted by the reserve rule) take up to TEMPORAL_RESERVE_SHARE of the budget and
  * TEMPORAL_RESERVE_ROW_SHARE of the row count (1 to MAX_RESERVE_ROWS rows), rendered with their date header and ordered oldest
  * first after the pages. The row count never grows (a fact takes a free row,
- * else the lowest page row) and pages fill the rest of the budget. No match or
- * any error: the results unchanged.
+ * else the lowest page row) and pages fill the rest of the budget. No match:
+ * the results unchanged; an error: the same, and `onUnavailable` called.
  */
 export function applyTemporalFactReserve(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts & { budget: number }): Promise<SearchResult[]> {
   return applyFactReserve(engine, query, results, opts, TEMPORAL_RESERVE);
@@ -222,16 +231,21 @@ export function applyTemporalFactReserve(engine: BrainEngine, query: string, res
  * temporal reserve, for every budgeted query, up to QUERY_FACTS_BLOCK_SHARE
  * of the budget and MAX_FACTS_BLOCK_ROWS rows, oldest first ahead of the
  * pages. The facts add rows (every page row stays) and pages fill the rest of
- * the budget. No match or any error: the results unchanged.
+ * the budget. No match: the results unchanged; an error: the same, and
+ * `onUnavailable` called.
  */
 export function applyFactsBlock(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts & { budget: number }): Promise<SearchResult[]> {
   return applyFactReserve(engine, query, results, opts, FACTS_BLOCK);
 }
 
+export async function collectReservePool(engine: BrainEngine, query: string, opts: FactsArmOpts, entity: number) {
+  return collectFactCandidates(engine, query, await poolScope(engine, opts), opts.queryEmbedding,
+    { depth: { keyword: 50, cosine: 50, entity }, cosineForAll: true, hnswIterativeScan: opts.hnswIterativeScan });
+}
+
 async function applyFactReserve(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts & { budget: number }, policy: ReservePolicy): Promise<SearchResult[]> {
   try {
-    const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, opts), opts.queryEmbedding,
-      { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true });
+    const { candidates } = await (opts.reservePool?.() ?? collectReservePool(engine, query, opts, policy.maxRows));
     const scored = scoreFactCandidates(query, candidates).filter(s => admitted(s, 'reserve')).map(s => ({ c: s.candidate }));
     if (!scored.length) return results;
     const rowCap = Math.max(results.length, (await opts.rowCap?.().catch(() => 0)) ?? 0);
@@ -262,6 +276,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     await stampSupersededClaims(engine, merged, chosen.map(x => x.c)).catch(() => undefined);
     return merged;
   } catch {
+    opts.onUnavailable?.();
     return results;
   }
 }
@@ -273,13 +288,20 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
  * go in after the top FACT_SOURCE_PAGE_RANK rows, so evidence delivery can
  * hand over the whole session. Each page is read through `getChunkWindows`
  * under the caller's read scope, so an unreadable page is absent. The row
- * count never grows (the lowest rows give way). No match or any error: the
- * results unchanged.
+ * count never grows (the lowest rows give way). No match: the results
+ * unchanged; an error: the same, and `onUnavailable` called when the fact read
+ * failed (a failed page read is not a failed fact read).
  */
 export async function applyFactSourcePages(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
+  let candidates: FactCandidate[];
   try {
-    const { candidates } = await collectFactCandidates(engine, query, await poolScope(engine, opts), opts.queryEmbedding,
-      { depth: { keyword: 50, cosine: 50, entity: MAX_RESERVE_ROWS }, cosineForAll: true });
+    candidates = opts.reservePool ? (await opts.reservePool()).candidatesAtEntityDepth(MAX_RESERVE_ROWS)
+      : (await collectReservePool(engine, query, opts, MAX_RESERVE_ROWS)).candidates;
+  } catch {
+    opts.onUnavailable?.();
+    return results;
+  }
+  try {
     const ranked = scoreFactCandidates(query, candidates).filter(s => admitted(s, 'reserve')).map(s => Number(s.candidate.id));
     if (!ranked.length) return results;
     const sources = await engine.executeRaw<{ id: number; page_id: number; slug: string; title: string | null; type: string | null }>(

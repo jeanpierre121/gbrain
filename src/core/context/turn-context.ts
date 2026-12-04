@@ -345,7 +345,7 @@ export async function assembleTurnContext(
 
   // Sections 1+2 form a dependent chain (volunteer dedupes against the
   // pointers surfaced THIS turn); section 3 is independent, so the two arms
-  // run concurrently — the caller sits behind the 400ms IPC server budget
+  // run concurrently — the caller sits behind the 900ms IPC server budget
   // [G11], and serializing an independent DB read wastes it. Each arm keeps
   // its own try/catch degradation (an error empties that arm, never the block).
 
@@ -553,7 +553,7 @@ export function isAfter(value: string | null | undefined, since: string): boolea
  * Race `work` against a wall-clock budget. Returns 'deadline' if the timer
  * fired first (the caller then renders whatever its accumulator collected — a
  * PARTIAL pack), or undefined if the work finished in time. This is the
- * substrate the push path's 400ms budget needs; assembleTurnContext has no
+ * substrate the push path's 900ms budget needs; assembleTurnContext has no
  * built-in abort, so arms must mutate a shared accumulator as they resolve.
  */
 async function raceDeadline(work: Promise<void>, ms?: number): Promise<string | undefined> {

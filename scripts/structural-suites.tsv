@@ -41,7 +41,6 @@ test/bootstrap-contract.test.ts	bootstrap same-turn write-back contract	6	readFi
 test/bootstrap-opencode-door.serial.test.ts	opencode door — rendered AGENTS.md pull protocol	1	readFileSync
 test/bootstrap-render.test.ts	renderWorkspace — OpenClaw host keeps its schedule list out of HEARTBEAT.md (#7470)	6	readFileSync
 test/bootstrap-shared-skills.test.ts	(file-level)	19	readFileSync
-test/brain-dir.test.ts	resolveBrainDir: module contract	1	readFileSync
 test/brain-durability-hook.serial.test.ts	#4682 — push-lock timeout is fail-loud for the helper only	1	readFileSync
 test/brain-durability-hook.serial.test.ts	brain-commit-push.sh (D13 guarantee)	4	readFileSync
 test/brain-durability-hook.serial.test.ts	durability push remote confirmation (#5138)	9	readFileSync
@@ -177,14 +176,12 @@ test/extract-atoms-drain-errors.test.ts	runExtractAtomsDrainForSource forwards t
 test/extract-atoms-drain.test.ts	extract-atoms-drain Minion handler retries on provider_failure (issue #3218)	3	readFileSync,source-surface-helper
 test/extract-atoms-drain.test.ts	protected-names register comment names the real trust mechanism	1	readFileSync
 test/extract-atoms-drain.test.ts	shared wiring helper holds the cycle lock (5A)	2	readFileSync
-test/extract-continuation-queue.test.ts	extract stale-sweep continuation	1	readFileSync
-test/extract-conversation-facts.test.ts	CLI + job wiring pins (2026-08-28 review)	2	readFileSync
 test/extract-include-frontmatter-config.serial.test.ts	no extraction path hardcodes includeFrontmatter	1	readFileSync
 test/facts-backstop-remedy-verb.test.ts	facts backstop thin-client-fallback remedy verb (#4489)	3	readFileSync
 test/facts-eligibility.test.ts	#6232 facts_backstop opt-out	1	readFileSync
 test/facts-relink.test.ts	relink reasons	1	readFileSync
 test/features.test.ts	CLI routing	2	source-surface-helper
-test/fence-extraction.test.ts	Layer 8 D2 — markdown fence extraction	19	readFileSync
+test/fence-extraction.test.ts	Layer 8 D2 — markdown fence extraction	18	readFileSync
 test/fence-format-reference.test.ts	docs/guides/fence-format.md	3	readFileSync
 test/fence-format-reference.test.ts	write-refusals fence reason rows	3	readFileSync
 test/fence-refusal.test.ts	every PR1 reason routes to the fence repair, never to frontmatter repair	3	readFileSync
@@ -440,7 +437,6 @@ test/v0_37_gap_fill.serial.test.ts	Lane D.3 — sync surfaces dim-mismatch recip
 test/v0_37_gap_fill.serial.test.ts	Lane E.4 — loadRecommendationContext is provider-aware	1	readFileSync,source-surface-helper
 test/v0_37_gap_fill.serial.test.ts	reinit-pglite — backup + reinit	8	source-surface-helper
 test/w13-small-hardening.test.ts	P1.14 paid-consent lint wording	1	exec-scan
-test/whoami.test.ts	stdio transport wiring	2	readFileSync
 test/worker-supervised-db-probe.test.ts	issue #1801 fix #2 — supervised DB self-defense	5	readFileSync
 test/write-attribution-legacy.test.ts	write attribution inventory	1	readFileSync
 test/write-cap-wedge-8368.test.ts	#8368 write-cap wedge (${kind})	4	readFileSync

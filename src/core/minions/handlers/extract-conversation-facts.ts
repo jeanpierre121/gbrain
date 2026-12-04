@@ -17,7 +17,7 @@ import { ALLOWED_TYPES, type AllowedType } from '../../facts/conversation-types.
  */
 export function makeExtractConversationFactsHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
-    const { runExtractConversationFactsCore, validateModelFlag } = await import('../../../commands/extract-conversation-facts.ts');
+    const { runExtractConversationFactsCore } = await import('../../../commands/extract-conversation-facts.ts');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
     if (!sourceId) {
       // Multi-source iteration not supported in the Minion-handler path;
@@ -32,14 +32,6 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
           (t): t is AllowedType => (ALLOWED_TYPES as readonly string[]).includes(t),
         )
       : undefined;
-    // Fork carry (run/full-facts): the CLI gates --model before enqueueing;
-    // a job submitted through the API carries whatever the submitter sent,
-    // so gate it here as well before any page is claimed.
-    const model = typeof job.data.model === 'string' ? job.data.model : undefined;
-    if (model && !job.data.dryRun) {
-      const problem = validateModelFlag(model);
-      if (problem) throw new Error(problem);
-    }
     const result = await runExtractConversationFactsCore(engine, {
       sourceId,
       types,
@@ -57,8 +49,6 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       // `gbrain extract-conversation-facts --background --workers 20`
       // works end-to-end.
       workers: typeof job.data.workers === 'number' ? job.data.workers : undefined,
-      // Fork carry: round-trip --model the same way; buildJobParams sends it.
-      model,
     });
     return result;
   };

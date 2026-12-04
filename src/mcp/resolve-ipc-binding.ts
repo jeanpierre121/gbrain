@@ -22,6 +22,7 @@ import { readPressureGate } from '../core/context/pressure.ts';
 import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig } from '../core/config.ts';
+import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import {
   resolveSocketPathForConfig,
   startResolveIpcServer,
@@ -240,13 +241,14 @@ export async function bindResolveIpcForServe(
       }
     }
 
+    const contextPack = makeContextPackIpcHandler(engine, defaultSource);
     const handlers: IpcHandlers = {
       // [CX2-10] Bound-source posture for BOTH kinds: the IPC layer
       // rejects any resolve/turn_context request naming a source other
       // than boundSourceId ('source_mismatch'), so the only sourceId that
       // reaches this handler is the bound one or absent — and the handler
       // resolves against the server's OWN registered source regardless.
-      resolve: (req) =>
+      resolve: (req) => withRequestConfigSnapshot(engine, () =>
         resolveEntitiesToPointers(
           engine,
           defaultSource,
@@ -262,24 +264,24 @@ export async function bindResolveIpcForServe(
             // reverting a false-fire regression on the NEXT TURN with a
             // config edit — a startup snapshot would freeze it until a
             // serve restart. loadConfig is a file read (~1ms) inside the
-            // 400ms IPC budget.
+            // 900ms IPC budget.
             lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(loadConfig()),
           },
-        ),
+        )),
       // IPC v2 [ENG-3]: per-turn context assembly for the hook command.
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
-      turn_context: async (req) => ({
+      turn_context: (req) => withRequestConfigSnapshot(engine, async () => ({
         ...await turnContextWithBrief(engine, defaultSource, req),
         // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
         pressure: await readPressureGate(engine, typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true),
-      }),
+      })),
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
       // the runtime owns entity merge, banking, the since-cursor, and the
       // complete-pack-only monotonic cursor advance.
-      context_pack: makeContextPackIpcHandler(engine, defaultSource),
+      context_pack: (req, progress) => withRequestConfigSnapshot(engine, () => contextPack(req, progress)),
       ...syncHandlers,
       ...sweepHandlers,
     };

@@ -395,7 +395,8 @@ Two cross-cutting seams sit around the pipeline rather than inside it:
   183 of 200 questions against 151 without it (gbrain-evals
   `docs/benchmarks/2026-10-26-gbrain-8k-conversion.md`).
   `search.query_facts_block=false` turns it off; a config read error also
-  leaves it off. With `search.fact_source_pages=true`, the conversations the
+  leaves it off. A failed fact read leaves the pages unchanged and reports
+  degraded `facts_unavailable`, so a missing fact is never read as absence. With `search.fact_source_pages=true`, the conversations the
   best-matching facts came from join the hits after the top three rows; it
   stays off (inert on development data).
 

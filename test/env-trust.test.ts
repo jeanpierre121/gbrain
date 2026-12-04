@@ -118,6 +118,13 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     expect(warnings[0]).toContain('Ignoring GBRAIN_DATABASE_URL because a .env file in the current directory assigns it');
   });
 
+  test.each(['GBRAIN_LOCK_HOST', 'GBRAIN_POOL_IDLE_S', 'GBRAIN_POOL_MAX_LIFETIME_S'])('a cwd .env cannot set %s', key => {
+    const dir = tmpProject({ '.env': `${key}=0\n` });
+    const env: Record<string, string | undefined> = { [key]: '0' };
+    expect(quarantineCwdDotenv(env, dir, { warn: () => {} })).toEqual([key]);
+    expect(key in env).toBe(false);
+  });
+
   test('endpoint-redirect GBRAIN_* keys and the sanitized re-run marker are protected (review cycle 2)', () => {
     for (const k of ['GBRAIN_DIRECT_DATABASE_URL', 'GBRAIN_REMOTE_MCP_URL', 'GBRAIN_REMOTE_ISSUER_URL', 'GBRAIN_CWD_ENV_QUARANTINED']) {
       expect(CWD_DOTENV_PROTECTED_KEYS).toContain(k);

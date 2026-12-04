@@ -294,7 +294,7 @@ describe('fail directions: the reflex result stands', () => {
     const window: WindowTurn[] = [{ role: 'user', text: INDIRECT }];
     const pending = startRecallNeeded(engine, { sourceId: 'default', window, sessionId: 's6-test', startedAt: Date.now() });
     await (await pending)!.call;
-    const applied = await applyRecallNeeded(engine, pending, { startedAt: Date.now() - 300, prompt: INDIRECT, pointers: [], volunteered: [] });
+    const applied = await applyRecallNeeded(engine, pending, { startedAt: Date.now() - (TURN_CONTEXT_SERVER_BUDGET_MS - 100), prompt: INDIRECT, pointers: [], volunteered: [] });
     expect(applied?.window).toBeUndefined();
     expect(applied?.meta).toMatchObject({ effective: 'on', outcomes: { fire: 1 }, skipped: 'late' });
     expect((await receipts())[0]).toMatchObject({ outcome: 'fire', error_reason: 'late' });

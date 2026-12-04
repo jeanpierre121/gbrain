@@ -126,10 +126,9 @@ const keyOf = (occurrenceId: number, w: WindowRecord) => sourceWindowKey({ occur
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
 /** Every page-level input the windows depend on: the context hash. */
-async function conversationContext(engine: BrainEngine, page: Page, gapMinutes: number | null, visibility: FactVisibility, override?: string | null) {
+async function conversationContext(engine: BrainEngine, page: Page, gapMinutes: number | null, visibility: FactVisibility) {
   const dates = deriveDateContext({ page });
-  // Fork carry (run/full-facts): a --model override is the model the windows are extracted, priced and keyed under.
-  const model = override || (await resolveFactsExtractionModel(engine)).model;
+  const model = (await resolveFactsExtractionModel(engine)).model;
   return { model, inputs: { title: page.title || page.slug, gap_minutes: gapMinutes, date: dates.fallbackDate, timezone: dates.timezone ?? null, model, visibility } };
 }
 
@@ -182,7 +181,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   if (!opts.redetect) result.pages_considered++;
   const versionToken = regularPageVersionToken(page);
   const factVisibility = await tightenToStoredPage(engine, sourceId, run.factVisibility, page);
-  const { model, inputs } = await conversationContext(engine, page, opts.gapMinutes, factVisibility, run.model);
+  const { model, inputs } = await conversationContext(engine, page, opts.gapMinutes, factVisibility);
   const contextHash = segmentDerivationContextHash(KIND, { entryState: null, page: inputs });
   const { body, occurrences } = await readConversationOccurrences(engine, page.id);
   const live = occurrences.map(o => ({ occurrenceId: o.row.occurrenceId, sha256: o.row.sha256, contextHash }));

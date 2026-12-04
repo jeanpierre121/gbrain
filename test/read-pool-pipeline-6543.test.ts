@@ -150,3 +150,39 @@ describe('module singleton and instance pool', () => {
     }), 15_000);
   }
 });
+
+describe('GBRAIN_POOL_IDLE_S reaches every pool', () => {
+  const idleSeconds = (pool: unknown): number => (pool as { options: { idle_timeout: number } }).options.idle_timeout;
+  const IDLE_ENV = { ...NO_OVERRIDES, GBRAIN_DISABLE_DIRECT_POOL: '1', GBRAIN_POOL_IDLE_S: '300' };
+
+  test('the connection manager read pool', async () => withEnv(IDLE_ENV, async () => {
+    const pool = await new ConnectionManager({ url: 'postgresql://u:p@db.example.invalid:5432/d' }).getReadPool();
+    opened.push(pool);
+    expect(idleSeconds(pool)).toBe(300);
+  }));
+
+  test('the connection manager direct pool', async () => {
+    const port = await scriptedServer();
+    const url = `postgresql://u:p@127.0.0.1:${port}/d`;
+    await withEnv({ ...IDLE_ENV, GBRAIN_DISABLE_DIRECT_POOL: undefined, GBRAIN_DIRECT_DATABASE_URL: url }, async () => {
+      const pool = await new ConnectionManager({ url }).ddl();
+      opened.push(pool);
+      expect(idleSeconds(pool)).toBe(300);
+    });
+  }, 15_000);
+
+  test('an engine instance pool', async () => withEnv(IDLE_ENV, async () => {
+    const port = await scriptedServer();
+    const engine = new PostgresEngine();
+    await engine.connect({ engine: 'postgres', database_url: `postgresql://u:p@127.0.0.1:${port}/d`, poolSize: 2 });
+    try { expect(idleSeconds(engine.sql)).toBe(300); } finally { await engine.disconnect(); }
+  }), 15_000);
+
+  test('the module singleton', async () => withEnv(IDLE_ENV, async () => {
+    const port = await scriptedServer();
+    try {
+      await connectModule({ engine: 'postgres', database_url: `postgresql://u:p@127.0.0.1:${port}/d` });
+      expect(idleSeconds(getConnection())).toBe(300);
+    } finally { await disconnectModule(); }
+  }), 15_000);
+});

@@ -79,40 +79,6 @@ import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { countConversationFacts, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
 import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type BudgetReason, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
-// Fork carry (run/full-facts): email-collector thread pages, save-time slug
-// canonicalization and the --model gate live in sibling modules.
-import {
-  EMAIL_SEGMENT_GAP_MINUTES,
-  EMAIL_THREAD_PATTERN_ID,
-  compileEmailSenderDenylist,
-  loadEmailSenderDenylist,
-  countEmailAnchorLines,
-  normalizeEmailMessages,
-  isOutOfScopeEmail,
-  isSingleInboundEmail,
-  type EmailSenderRule,
-} from './extract-conversation-facts/email.ts';
-import { EntitySlugCanonicalizer } from './extract-conversation-facts/entity-slug-canonicalizer.ts';
-import { validateModelFlag } from './extract-conversation-facts/model-flag.ts';
-export {
-  EMAIL_SEGMENT_GAP_MINUTES,
-  DEFAULT_SEGMENT_MAX_CHARS,
-  EMAIL_THREAD_PATTERN_ID,
-  EMAIL_AUTOMATED_SENDERS,
-  EMAIL_AUTOMATED_SENDERS_CONFIG_KEY,
-  compileEmailSenderDenylist,
-  countEmailAnchorLines,
-  parseEmailSender,
-  isAutomatedEmailSender,
-  normalizeEmailMessages,
-  isSingleInboundEmail,
-  isOutOfScopeEmail,
-  type EmailSender,
-  type EmailSenderRule,
-  type NormalizedEmailMessages,
-} from './extract-conversation-facts/email.ts';
-export { slugBasename, EntitySlugCanonicalizer } from './extract-conversation-facts/entity-slug-canonicalizer.ts';
-export { validateModelFlag } from './extract-conversation-facts/model-flag.ts';
 import { noPricingMessage } from '../core/budget/no-pricing.ts';
 import { conversationFactsCostCap } from '../core/facts/conversation-budget.ts';
 import { listSources } from '../core/sources-ops.ts';
@@ -143,7 +109,7 @@ import {
   mergeSaveTimeResolutionCounts,
 } from '../core/entities/resolve-on-save.ts';
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
-import { extractConversationWindow, nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type ConversationSlugFold } from '../core/facts/conversation-window-extract.ts';
+import { extractConversationWindow, nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
 import { BUILTIN_PATTERNS } from '../core/conversation-parser/builtins.ts';
@@ -312,15 +278,6 @@ export interface ExtractConversationFactsCoreOpts {
    * if you need exact-ceiling compliance.
    */
   workers?: number;
-  /** Extractor chat model override (e.g. openai:gpt-5.6-sol). Default: facts.extraction_model, else the reasoning tier. */
-  model?: string;
-  /**
-   * Extra automated-sender rules for email pages (address suffixes such as
-   * `@relay.example`, or substrings), merged with EMAIL_AUTOMATED_SENDERS.
-   * Default: the `facts.email_automated_senders` config key (a JSON array),
-   * else the built-in list only.
-   */
-  emailAutomatedSenders?: readonly string[];
   /**
    * Injectable per-segment extractor (BrainBench decision 15). When unset,
    * the production path is `extractFactsFromTurnWithOutcome` (fail-hard: a
@@ -356,12 +313,6 @@ export interface ExtractConversationFactsResult {
   pages_skipped_non_extractable: number;
   /** Durable scanned-not-extractable outcomes written by this run. */
   pages_marked_non_extractable: number;
-  /** Out-of-scope email pages (single inbound message, digest subtype or type) skipped before the durable lookup (never audited). */
-  pages_skipped_out_of_scope_email: number;
-  /** Email messages dropped by EMAIL_AUTOMATED_SENDERS before segmenting. */
-  email_messages_dropped_automated: number;
-  /** Raw entity slugs folded onto an existing people/ or companies/ sibling at save time. */
-  entity_slugs_canonicalized: number;
   /** #4136 — pages declined because the winning heading pattern folded a
    *  speaker-shaped unrecognized heading and the parse had fewer than two
    *  distinct speakers (attribution would be wrong). Non-terminal: no
@@ -715,14 +666,6 @@ interface ExtractCoreState {
    * parser path.
    */
   llmFallbackModel: string | null;
-  /** Extractor chat model override (opts.model). */
-  model: string | null;
-  /** Save-time raw-slug folding onto existing prefixed siblings. */
-  canonicalizer: EntitySlugCanonicalizer;
-  /** Fork carry: the canonicalizer as the window extractor's fold hooks (conversation-window-extract.ts). */
-  slugFold: ConversationSlugFold;
-  /** Email sender denylist for this run (defaults + config). */
-  emailDenylist: readonly EmailSenderRule[];
 }
 
 function cpMapKey(sourceId: string, slug: string): string {
@@ -890,16 +833,7 @@ async function processPage(
   sinceIso: string | undefined,
 ): Promise<{ newEndIso: string | null }> {
   const { page, body } = snapshot;
-  // Fork carry: a single inbound email-collector message is out of scope;
-  // skipped without an audit row (the enumeration only applies the
-  // frontmatter-only digest rule, since a listed page may be segmented).
-  if (isSingleInboundEmail(page, body)) {
-    state.result.pages_skipped_out_of_scope_email++;
-    return { newEndIso: null };
-  }
   state.result.pages_considered++;
-  // Fork carry: email-collector thread pages (`## From — RFC-2822 date (sent|received)`).
-  const isEmail = page.type === 'email';
 
   // Body cap check first — pre-parse, pre-segment, pre-extraction.
   if (await skippedForSize(state, snapshot)) return { newEndIso: null };
@@ -911,24 +845,11 @@ async function processPage(
   // meant Telegram-bracket pages with frontmatter dates landed at
   // 1970-01-01. Now they pick up the correct date.
   const fallbackDate = snapshot.window?.fallbackDate ?? undefined;
-  const parseResult = parseConversation(body, {
-    page,
-    ...(fallbackDate ? { fallbackDate } : {}),
-    // An email page tries the collector's thread pattern first; it falls
-    // back to scoring when the pattern matches nothing (gbrain's own Gmail
-    // render still reaches upstream's email-thread-heading).
-    ...(isEmail ? { forcePatternId: EMAIL_THREAD_PATTERN_ID } : {}),
-  });
+  const parseResult = parseConversation(body, { page, ...(fallbackDate ? { fallbackDate } : {}) });
   let messages = parseResult.messages;
   if (parseResult.timezone_warning) {
     process.stderr.write(parseResult.timezone_warning + '\n');
   }
-  if (parseResult.date_fallback_count) {
-    process.stderr.write(
-      `[extract-conversation-facts] ${page.slug}: ${parseResult.date_fallback_count} anchor line(s) had an unparseable date; anchored on the page date instead of folding into the previous speaker\n`,
-    );
-  }
-  const isCollectorEmail = isEmail && parseResult.matched_pattern_id === EMAIL_THREAD_PATTERN_ID;
   // #4136 — the winning heading pattern folded heading-shaped lines into the
   // previous turn's body instead of anchoring them. Decline ONLY when a
   // folded label is speaker-shaped (title-cased, not a doc heading) AND the
@@ -936,28 +857,11 @@ async function processPage(
   // exactly this shape ([User, User] with the assistant's reply swallowed).
   // A multi-speaker page with folds is warn-only (residual risk, visible).
   // phase stays 'regex_match', so the LLM fallback gate below stays closed.
-  // Fork carry: collector email anchors carry an explicit direction marker,
-  // so a folded `## ` line is body content (a forwarded newsletter section),
-  // never a lost speaker. The guard for those pages is the anchor count
-  // instead: every heading in the collector's full shape must have become a
-  // message, or a date shape the pattern does not know would fold one
-  // sender's words into another's.
-  const foldedHeadings = isCollectorEmail ? [] : (parseResult.unrecognized_headings ?? []);
+  const foldedHeadings = parseResult.unrecognized_headings ?? [];
   const speakerShapedFolds = foldedHeadings.filter(isSpeakerShapedHeadingLabel);
-  let declinedUnrecognizedSpeaker =
+  const declinedUnrecognizedSpeaker =
     speakerShapedFolds.length > 0 &&
     new Set(messages.map((m) => m.speaker)).size < 2;
-  if (isCollectorEmail) {
-    const anchorLines = countEmailAnchorLines(body);
-    if (parseResult.messages.length < anchorLines) {
-      process.stderr.write(
-        `[extract-conversation-facts] ${page.slug}: ${anchorLines} heading line(s) but ${parseResult.messages.length} parsed message(s); declining extraction (a heading the pattern rejected would fold into the previous sender)\n`,
-      );
-      state.result.pages_skipped_unrecognized_speaker++;
-      declinedUnrecognizedSpeaker = true;
-      messages = [];
-    }
-  }
   if (foldedHeadings.length > 0) {
     const detail =
       `pattern=${parseResult.matched_pattern_id} folded unrecognized heading(s) ` +
@@ -977,12 +881,8 @@ async function processPage(
   // The fallback runs only for a true built-in miss. It never replaces or
   // polishes a deterministic parse, and it remains unreachable unless the
   // operator explicitly enables conversation_parser.llm_fallback_enabled.
-  // Fork carry: email pages never take the fallback. Only a thread pattern
-  // (the collector's, or upstream's Gmail render) attributes an email, so
-  // fallback messages would be discarded below and the model call wasted.
   if (
     !state.dryRun &&
-    !isEmail &&
     messages.length === 0 &&
     parseResult.phase === 'no_match' &&
     state.llmFallbackModel
@@ -1005,9 +905,6 @@ async function processPage(
       );
     }
   }
-  // Fork carry: an email page some other pattern matched (section headings
-  // of a digest named with --slug) is not a thread we can attribute.
-  if (isEmail && !isCollectorEmail && parseResult.matched_pattern_id !== 'email-thread-heading') messages = [];
   // #5025 / N2: undated time-only turns, a single email or a prose
   // meeting/email page end in a not-extractable outcome instead of
   // epoch-dated facts or a rescan every run.
@@ -1018,28 +915,10 @@ async function processPage(
   }
   // An email thread is one conversation even when replies are hours apart;
   // a frontmatter conversation_segment_gap_minutes still wins.
-  let minMessages: number | undefined;
-  if (isCollectorEmail) {
-    // Fork carry: sender name/address split, automated senders dropped,
-    // `[Open in Gmail]` lines stripped.
-    const normalized = normalizeEmailMessages(messages, state.emailDenylist);
-    state.result.email_messages_dropped_automated += normalized.dropped;
-    messages = normalized.messages;
-    // The thread is the conversation once the owner took part (any `sent`
-    // message, a lone one included) or two distinct humans exchanged mail;
-    // then every episode is worth extracting, including a lone reply weeks
-    // later. Two issues of one newsletter share a sender and stay below the
-    // minimum, as does a single inbound message: such a thread keeps no
-    // segment and is audited as scanned-not-extractable.
-    const threadQualifies =
-      normalized.messages.some((m) => m.direction === 'sent') || normalized.distinctSenders >= 2;
-    minMessages = threadQualifies ? 1 : Number.POSITIVE_INFINITY;
-  }
   const gapMinutes = pageSegmentGapMinutes(page) ??
-    (parseResult.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES
-      : isCollectorEmail ? EMAIL_SEGMENT_GAP_MINUTES : undefined);
-  const allSegments = splitIntoSegments(messages, { gapMinutes, minMessages, pageTitle: page.title || page.slug });
-  const segments = splitIntoSegments(messages, { gapMinutes, minMessages, sinceIso, pageTitle: page.title || page.slug });
+    (parseResult.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined);
+  const allSegments = splitIntoSegments(messages, { gapMinutes, pageTitle: page.title || page.slug });
+  const segments = splitIntoSegments(messages, { gapMinutes, sinceIso, pageTitle: page.title || page.slug });
   if (segments.length === 0) {
     state.result.pages_skipped++;
     if (!declinedUnrecognizedSpeaker && !skip) {
@@ -1182,8 +1061,7 @@ export function emptyExtractConversationFactsResult(): ExtractConversationFactsR
   return {
     pages_considered: 0, pages_processed: 0, pages_skipped: 0, pages_skipped_unparsed: 0, pages_skipped_type_mismatch: 0,
     pages_skipped_insufficient_turns: 0, pages_skipped_since: 0, pages_skipped_too_large: 0, pages_skipped_disappeared: 0,
-    pages_skipped_completed: 0, pages_skipped_non_extractable: 0, pages_marked_non_extractable: 0,
-    pages_skipped_out_of_scope_email: 0, email_messages_dropped_automated: 0, entity_slugs_canonicalized: 0, pages_skipped_unrecognized_speaker: 0,
+    pages_skipped_completed: 0, pages_skipped_non_extractable: 0, pages_marked_non_extractable: 0, pages_skipped_unrecognized_speaker: 0,
     pages_failed: 0, failed_pages: [], pages_llm_fallback: 0, pages_lock_skipped: 0, orphan_facts_cleaned: 0, segments_processed: 0,
     facts_extracted: 0, facts_inserted: 0, fallback_slugify_count: 0, resolution_errors: 0,
   };
@@ -1265,17 +1143,6 @@ export async function runExtractConversationFactsCore(
       })
     : null;
 
-  // Fork carry: the model gate runs here too (not only in the CLI), so a
-  // background job or a direct core caller with a bad id fails before any
-  // page is claimed.
-  if (opts.model && !dryRun) {
-    const problem = validateModelFlag(opts.model);
-    if (problem) throw new Error(problem);
-  }
-  const canonicalizer = await EntitySlugCanonicalizer.load(engine, sourceId);
-  const emailDenylist = opts.emailAutomatedSenders
-    ? compileEmailSenderDenylist(opts.emailAutomatedSenders)
-    : await loadEmailSenderDenylist(engine);
   const state: ExtractCoreState = {
     result,
     engine,
@@ -1290,25 +1157,6 @@ export async function runExtractConversationFactsCore(
     extractor: opts.extractor,
     cpMap: new Map(),
     llmFallbackModel,
-    model: opts.model ?? null,
-    canonicalizer,
-    slugFold: {
-      // A fallback_slugify result stays parented when it is a prefixed people/ or companies/ slug
-      // (extractor-asserted, registered as a fold target) or when it folds onto such a sibling already
-      // known from pages or facts written earlier; bare names with no sibling stay unparented (upstream's rule).
-      fallback: (rawSlug) => {
-        const canonical = canonicalizer.canonicalize(rawSlug);
-        if (typeof canonical !== 'string' || !canonical.includes('/')) return null;
-        if (canonical !== rawSlug) result.entity_slugs_canonicalized++;
-        return canonical;
-      },
-      save: (slug) => {
-        const canonical = canonicalizer.canonicalize(slug) ?? null;
-        if (canonical !== slug) result.entity_slugs_canonicalized++;
-        return canonical;
-      },
-    },
-    emailDenylist,
   };
 
   // Run body. Either inside the externally-provided tracker scope (no
@@ -1413,10 +1261,6 @@ export async function runExtractConversationFactsCore(
           result.pages_skipped_type_mismatch++;
           continue;
         }
-        if (isOutOfScopeEmail(page)) {
-          result.pages_skipped_out_of_scope_email++;
-          continue;
-        }
         try {
           await processPageWithLock(page);
         } catch (error) {
@@ -1433,12 +1277,6 @@ export async function runExtractConversationFactsCore(
       if (!isConversationFactsEligiblePage(page, concreteTypes, strictEligibility)) {
         result.pages_skipped++;
         result.pages_skipped_type_mismatch++;
-        return;
-      }
-      // Fork carry: a digest or a single inbound message named explicitly is
-      // skipped without a lock or an audit row.
-      if (isOutOfScopeEmail(page)) {
-        result.pages_skipped_out_of_scope_email++;
         return;
       }
 
@@ -1459,13 +1297,6 @@ export async function runExtractConversationFactsCore(
 
           let claimable = batch.filter(page => isConversationFactsEligiblePage(page, concreteTypes, strictEligibility));
           result.pages_skipped += batch.length - claimable.length;
-          // Fork carry: email digests and single inbound messages are out of
-          // scope; they cost one list read and no audit row.
-          claimable = claimable.filter((page) => {
-            if (!isOutOfScopeEmail(page)) return true;
-            result.pages_skipped_out_of_scope_email++;
-            return false;
-          });
           // Checkpoints are an intra-page cursor; fresh durable outcomes are
           // the page-level selection authority and survive checkpoint GC.
           if (!opts.force && claimable.length > 0) {
@@ -1690,8 +1521,6 @@ interface ParsedArgs {
   overrideDisabled?: boolean;
   /** v0.41.15.0 (D9): in-process parallel workers per source. */
   workers?: number;
-  /** --model: extractor chat model override for this run. */
-  model?: string;
   /** PR 4 (Wave B incremental derivation, transcripts): --grammar <format|none> for the one --slug page. */
   grammar?: string | null;
   yes?: boolean;
@@ -1712,7 +1541,6 @@ export function parseArgs(args: string[]): ParsedArgs {
     if (a === '--override-disabled') { out.overrideDisabled = true; continue; }
     if (a === '--slug') { out.slug = args[++i]; continue; }
     if (a === '--slugs') { out.slugs = (args[++i] ?? '').split(',').map(s => s.trim()).filter(Boolean); continue; }
-    if (a === '--model') { out.model = args[++i]; continue; }
     if (a === '--grammar') {
       const v = args[++i] ?? '';
       if (v !== 'none' && !BUILTIN_PATTERNS.some(p => p.id === v)) {
@@ -1788,8 +1616,6 @@ Options:
                          (falls back to the full allowlist).
   --slug <slug>          Process a single page (overrides multi-page enumeration).
   --slugs <a,b,...>      Process exactly these pages (comma-separated).
-  --model <id>           Extractor chat model for this run (e.g. openai:gpt-5.6-sol).
-                         Default: facts.extraction_model, else the reasoning tier.
   --grammar <format|none> With --slug (and --source-id when the slug is in more than one
                          source): extract that one page under this conversation format
                          (none: the page is not a transcript; it settles as not
@@ -1866,7 +1692,6 @@ function buildJobParams(args: string[]): Record<string, unknown> {
     slug: parsed.slug,
     slugs: parsed.slugs,
     dryRun: parsed.dryRun,
-    model: parsed.model,
     limit: parsed.limit,
     sinceIso: parsed.sinceIso,
     force: parsed.force,
@@ -1890,20 +1715,6 @@ export async function runExtractConversationFacts(
   if (args.includes('--help') || args.includes('-h')) {
     console.log(HELP);
     return;
-  }
-
-  // Fork carry: --model must be servable before any page is claimed, and
-  // before the run is handed to the job queue: an unknown id would otherwise
-  // fail every segment with chat_unavailable / no_pricing after a lock +
-  // snapshot. The dispatcher's --background / --follow are not this parser's
-  // flags; argument errors are reported by the full parse below.
-  const pre = parseArgs(args.filter((a) => a !== '--background' && a !== '--follow'));
-  if (!pre.error && pre.model && !pre.dryRun) {
-    const problem = validateModelFlag(pre.model);
-    if (problem) {
-      console.error(problem);
-      process.exit(1);
-    }
   }
 
   // --background path.
@@ -1954,7 +1765,6 @@ export async function runExtractConversationFacts(
         slug: parsed.slug,
         slugs: parsed.slugs,
         dryRun: parsed.dryRun,
-        model: parsed.model,
         limit: parsed.limit,
         sinceIso: parsed.sinceIso,
         force: parsed.force,
@@ -1978,9 +1788,6 @@ export async function runExtractConversationFacts(
       aggregate.pages_skipped_completed += perSource.pages_skipped_completed;
       aggregate.pages_skipped_non_extractable += perSource.pages_skipped_non_extractable;
       aggregate.pages_marked_non_extractable += perSource.pages_marked_non_extractable;
-      aggregate.pages_skipped_out_of_scope_email += perSource.pages_skipped_out_of_scope_email;
-      aggregate.email_messages_dropped_automated += perSource.email_messages_dropped_automated;
-      aggregate.entity_slugs_canonicalized += perSource.entity_slugs_canonicalized;
       aggregate.pages_skipped_unrecognized_speaker += perSource.pages_skipped_unrecognized_speaker;
       aggregate.pages_failed += perSource.pages_failed;
       for (const failed of perSource.failed_pages) recordFailedPage(aggregate, failed.slug, failed.error);
@@ -2056,15 +1863,6 @@ export async function runExtractConversationFacts(
     }
     if (aggregate.pages_marked_non_extractable > 0) {
       console.log(`  Marked ${aggregate.pages_marked_non_extractable} page(s) as scanned, not extractable.`);
-    }
-    if (aggregate.pages_skipped_out_of_scope_email > 0) {
-      console.log(`  Skipped ${aggregate.pages_skipped_out_of_scope_email} out-of-scope email page(s) (single inbound message or digest; not audited).`);
-    }
-    if (aggregate.email_messages_dropped_automated > 0) {
-      console.log(`  Dropped ${aggregate.email_messages_dropped_automated} email message(s) from automated senders before segmenting.`);
-    }
-    if (aggregate.entity_slugs_canonicalized > 0) {
-      console.log(`  Canonicalized ${aggregate.entity_slugs_canonicalized} raw entity slug(s) onto existing people/ or companies/ siblings.`);
     }
     if (aggregate.pages_failed > 0) {
       console.error(`  Failed ${aggregate.pages_failed} page(s); they remain unfinished and will retry. Re-run the same command to retry them:`);

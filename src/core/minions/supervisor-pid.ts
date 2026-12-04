@@ -8,7 +8,7 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
-import { hostname } from 'os';
+import { lockHostIdentity } from '../db-lock.ts';
 import { processStartTime } from '../pglite-lock.ts';
 import { VERSION } from '../../version.ts';
 import { runtimeInstallRoot } from '../runtime-build.ts';
@@ -18,7 +18,7 @@ export interface SupervisorPidStatus {
   pid: number | null;
   /** True when `pid` is set AND the process is alive (signalable / EPERM). */
   running: boolean;
-  /** The hostname the supervisor recorded when it took its lock (line 3); absent on a PID file an older supervisor wrote. */
+  /** The host identity the supervisor recorded when it took its lock (line 3); absent on a PID file an older supervisor wrote. */
   host?: string;
 }
 
@@ -52,15 +52,15 @@ export function readSupervisorPid(pidFile: string): SupervisorPidStatus {
  * W9F item 7: process identity for `jobs supervisor stop`. The PID file body
  * is the supervisor pid, then (Linux) its kernel start time, so a stale PID
  * file whose pid was recycled is told apart from the supervisor, then (PR
- * #6463) the hostname the supervisor puts in its DB lock, so doctor can tell a
+ * #6463) the host identity the supervisor puts in its DB lock, so doctor can tell a
  * hostname label change from a second supervisor. Every reader takes the first
  * line; `jobs supervisor stop` reads line 2 (non-numeric = unknown); doctor
  * reads line 3 (missing = an older supervisor). An unknown start time leaves
- * line 2 empty so the hostname stays on line 3. #7245: line 4 is the gbrain
+ * line 2 empty so the host identity stays on line 3. #7245: line 4 is the gbrain
  * version the supervisor runs and line 5 the package root it loaded from
  * (empty in a compiled binary); `readSupervisorBuild` reads them.
  */
-export function pidFileContents(pid: number = process.pid, host: string = hostname()): string {
+export function pidFileContents(pid: number = process.pid, host: string = lockHostIdentity()): string {
   return `${pid}\n${processStartTime(pid) ?? ''}\n${host}\n${VERSION}\n${runtimeInstallRoot() ?? ''}\n`;
 }
 

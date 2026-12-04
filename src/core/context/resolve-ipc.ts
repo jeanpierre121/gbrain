@@ -89,10 +89,10 @@ const SOCK_NAME = '.gbrain-resolve.sock';
 const SECRET_NAME = '.gbrain-ipc-secret';
 /** Per-kind budgets [G11]: resolve keeps its legacy 250ms client timeout. */
 const CLIENT_TIMEOUT_MS = 250;
-/** turn_context does real assembly work — wider client budget (still <1s). */
-export const TURN_CONTEXT_CLIENT_TIMEOUT_MS = 600;
+/** turn_context does real assembly work — wider client budget. */
+export const TURN_CONTEXT_CLIENT_TIMEOUT_MS = 1000;
 /** Server-side self-budget for turn_context assembly (< client timeout). */
-export const TURN_CONTEXT_SERVER_BUDGET_MS = 400;
+export const TURN_CONTEXT_SERVER_BUDGET_MS = 900;
 /**
  * v0.45.7 ambient recall — context_pack budgets. Packs build entity CARDS
  * (heavier than turn_context's three arms), and their consumer is the

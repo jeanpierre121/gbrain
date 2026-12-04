@@ -13,7 +13,7 @@
  * Env is passed EXPLICITLY (the function's `env` parameter) so this file
  * never mutates process.env (isolation rule R1).
  */
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { maybeRunWorkerStartupRecovery } from '../src/commands/jobs.ts';
@@ -117,47 +117,88 @@ describe('maybeRunWorkerStartupRecovery', () => {
 
 });
 
-// Structural (separate suite so the behavioral tests above stay classified
-// behavioral; binding name is deliberately non-generic so the classifier's
-// reference heuristic can't leak onto sibling suites).
-describe('dream-inline queues stay live while a cycle lock is fresh', () => {
-  async function seedCycleLock(refreshedAgo: string): Promise<void> {
+describe('a fresh cycle lock that can own the queue keeps a lapsed-lease queue live', () => {
+  afterEach(async () => {
+    await engine.executeRaw('DELETE FROM gbrain_cycle_locks');
+  });
+
+  /** A CLI dream still in its submit loop: no owner job, lapsed lease, nothing touched lately. */
+  async function seedSubmitLoopQueue(sourceId?: string): Promise<{ queueName: string; childId: number }> {
+    const queueName = `dream-inline-worker-recovery-${++queueSeq}`;
+    const child = await queue.add(
+      'subagent',
+      { prompt: 'submit loop fixture', ...(sourceId ? { source_id: sourceId } : {}) },
+      { queue: queueName, private_queue_owner_token: 'cli-dream', private_queue_lease_ms: 600_000 },
+      { allowProtectedSubmit: true },
+    );
+    await engine.executeRaw(
+      `UPDATE minion_jobs
+          SET created_at = now() - interval '11 minutes',
+              updated_at = now() - interval '11 minutes',
+              private_queue_lease_until = now() - interval '1 minute'
+        WHERE id = $1`,
+      [child.id],
+    );
+    return { queueName, childId: child.id };
+  }
+
+  interface CycleLockFixture { id: string; refreshedAgoS?: number; acquiredAgoS?: number }
+
+  async function seedCycleLock(lock: CycleLockFixture): Promise<void> {
     await engine.executeRaw(
       `INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at)
-       VALUES ('gbrain-cycle:default', 4, 'modal:ta-test', now() - interval '30 minutes',
-               now() + interval '5 minutes', now() - ($1 || ' seconds')::interval)
-       ON CONFLICT (id) DO UPDATE SET last_refreshed_at = EXCLUDED.last_refreshed_at`,
-      [refreshedAgo],
+       VALUES ($1, 4, 'test-host', now() - ($2 || ' seconds')::interval, now() + interval '5 minutes', now() - ($3 || ' seconds')::interval)`,
+      [lock.id, String(lock.acquiredAgoS ?? 1800), String(lock.refreshedAgoS ?? 30)],
     );
   }
 
-  test('an orphan-looking queue survives recovery while a cycle lock was refreshed within 5 minutes', async () => {
-    const { queueName, childId } = await seedOrphanQueue();
-    await seedCycleLock('40');
-    try {
-      expect(await queue.classifyPrivateQueueForRecovery(queueName)).toBe('live');
-      const r = await queue.reconcileOrphanedPrivateQueues({ reason: 'test' });
-      expect(r.cancelled_jobs).toBe(0);
-      expect((await childRow(childId)).status).toBe('waiting');
-    } finally {
-      await engine.executeRaw(`DELETE FROM gbrain_cycle_locks WHERE id = 'gbrain-cycle:default'`);
-    }
+  test.each([
+    ['its own source lock', 'default', 'gbrain-cycle:default'],
+    ['the global lock', 'default', 'gbrain-cycle'],
+    ['the global lock when the queue records no source', undefined, 'gbrain-cycle'],
+  ])('survives worker startup recovery under %s', async (_label, sourceId, lockId) => {
+    const { queueName, childId } = await seedSubmitLoopQueue(sourceId);
+    await seedCycleLock({ id: lockId });
+
+    expect(await queue.classifyPrivateQueueForRecovery(queueName)).toBe('live');
+    await maybeRunWorkerStartupRecovery(queue, {});
+
+    expect((await childRow(childId)).status).toBe('waiting');
   });
 
-  test('the same queue is reaped once the cycle lock is stale (refreshed more than 5 minutes ago)', async () => {
+  test.each<[string, string | undefined, CycleLockFixture | undefined]>([
+    ['no cycle lock exists', 'default', undefined],
+    ['the lock was last refreshed over 5 minutes ago', 'default', { id: 'gbrain-cycle:default', refreshedAgoS: 600 }],
+    ['the lock was acquired after the queue was born', 'default', { id: 'gbrain-cycle:default', acquiredAgoS: 120 }],
+    ['the lock belongs to another source', 'default', { id: 'gbrain-cycle:other' }],
+    ['the queue records no source and the lock is a source lock', undefined, { id: 'gbrain-cycle:other' }],
+    ['the queue records no source and the lock only shares the prefix', undefined, { id: 'gbrain-cycle-extra' }],
+  ])('is cancelled when %s', async (_label, sourceId, lock) => {
+    const { queueName, childId } = await seedSubmitLoopQueue(sourceId);
+    if (lock) await seedCycleLock(lock);
+
+    expect(await queue.classifyPrivateQueueForRecovery(queueName)).toBe('orphan');
+    await maybeRunWorkerStartupRecovery(queue, {});
+
+    const row = await childRow(childId);
+    expect(row.status).toBe('cancelled');
+    expect(row.error_text).toContain('worker startup recovery');
+  });
+
+  test('is cancelled when a recorded owner job is terminal, even under a fresh older global lock', async () => {
     const { queueName, childId } = await seedOrphanQueue();
-    await seedCycleLock('600');
-    try {
-      expect(await queue.classifyPrivateQueueForRecovery(queueName)).toBe('orphan');
-      const r = await queue.reconcileOrphanedPrivateQueues({ reason: 'test' });
-      expect(r.cancelled_jobs).toBe(1);
-      expect((await childRow(childId)).status).toBe('cancelled');
-    } finally {
-      await engine.executeRaw(`DELETE FROM gbrain_cycle_locks WHERE id = 'gbrain-cycle:default'`);
-    }
+    await seedCycleLock({ id: 'gbrain-cycle' });
+
+    expect(await queue.classifyPrivateQueueForRecovery(queueName)).toBe('orphan');
+    await maybeRunWorkerStartupRecovery(queue, {});
+
+    expect((await childRow(childId)).status).toBe('cancelled');
   });
 });
 
+// Structural (separate suite so the behavioral tests above stay classified
+// behavioral; binding name is deliberately non-generic so the classifier's
+// reference heuristic can't leak onto sibling suites).
 describe('work-handler recovery placement (structural)', () => {
   test('the work handler awaits recovery right after ensureSchema, before the worker spawns', () => {
     // W4 jobs: the work handler is src/commands/jobs/work.ts.

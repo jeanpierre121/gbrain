@@ -48,8 +48,8 @@ export const BRIEF_SOURCE_STALE_MS = 24 * 60 * 60 * 1000;
 export const BRIEF_EDIT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const BRIEF_HEADER = '## Before you start';
 export const BRIEF_PULL_HEADER = '## Before you start (pulled on request)';
-/** Brief work stops this long into a turn_context request (of its 400ms server budget; the legacy block runs first). */
-export const TURN_BRIEF_CUTOFF_MS = 300;
+/** Brief work stops this long into a turn_context request (of its 900ms server budget; the legacy block runs first). */
+export const TURN_BRIEF_CUTOFF_MS = 800;
 /** Brief work stops this long into a SessionStart context_pack request (the pack runs first under its 600ms deadline; the IPC backstop is 800ms). */
 export const SESSION_BRIEF_CUTOFF_MS = 650;
 
