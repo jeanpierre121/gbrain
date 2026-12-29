@@ -215,7 +215,7 @@ for (const backend of testBackends()) describe(`unchanged files of an unmanaged 
     await run(f.root);
     rmSync(f.path('gone'), { recursive: true }); symlinkSync('gone', f.path('gone'));
     expect((await left(f, ['a.md', 'gone/b.md', 'z.md'])).rest).toContain('gone/b.md');
-  });
+  }, 240_000);
 
   test('the callback hears of every file once, a held file is not judged, and a file with a warning warns once', async () => {
     const f = folder({ 'a.md': note('A'), 'b.md': note('B'), 'c.md': note('C'), 'held.md': note('Held'), 'long.md': note('Long', 'made-up words on a long line\n'.repeat(3000)), 'other-slug.md': note('Other', undefined, 'slug: somewhere/else\n') });

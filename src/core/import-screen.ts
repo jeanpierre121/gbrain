@@ -126,7 +126,7 @@ export interface ContentDispositionContext {
   bodyBytes?: number;
   /** Wave B: the bytes_block a streamed page is judged against while `content_sanity.bytes_block` is unset (its page ceiling). */
   defaultBytesBlock?: number;
-  /** Throws `ImportUndecidedError`, before anything is reported, for content either gate has something to say about. */
+  /** Throws `ImportUndecidedError`, before anything is reported, for content either gate has something to say about, and for all content while the sanity gate is off. */
   onlyClean?: boolean;
   /** Full post-write tag set when the caller unions existing page tags or replaces tags outside the parsed Markdown. */
   effectiveTags?: readonly string[];
