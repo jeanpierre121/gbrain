@@ -1,4 +1,4 @@
-import { PAGE_EMBEDDING_LEASE_PREFIX } from '../page-embedding-lease.ts';
+import { PAGE_EMBEDDING_LEASE_PREFIX, SWEEP_LINKS_LOCK_PREFIX } from '../page-embedding-lease.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../persistence/admin-contract.ts';
 /**
  * The store work of writer activation and deactivation (`gbrain sources writer activate|deactivate`) and of the
@@ -126,7 +126,7 @@ const FAILED_EFFECTS_SQL = `SELECT e.id::text AS effect_id, e.kind, e.state, COA
      FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
      WHERE e.state='failed' AND e.recovery IS NULL AND NOT (e.data ? 'settled') ORDER BY e.id LIMIT 50`;
 
-const LIVE_LEASES_SQL = 'SELECT id, holder_host, holder_pid FROM gbrain_cycle_locks WHERE ttl_expires_at > now() AND NOT starts_with(id, $1) ORDER BY id COLLATE "C"';
+const LIVE_LEASES_SQL = 'SELECT id, holder_host, holder_pid FROM gbrain_cycle_locks WHERE ttl_expires_at > now() AND NOT starts_with(id, $1) AND NOT starts_with(id, $2) ORDER BY id COLLATE "C"';
 
 const LIVE_WORKTREE_ROOTS_SQL = `SELECT w.id::text AS id, h.local_path AS root FROM persistence_worktrees w
       LEFT JOIN persistence_host_bindings h ON h.worktree_id=w.id WHERE w.state<>'retired' ORDER BY w.id, h.local_path COLLATE "C"`;
@@ -171,7 +171,7 @@ export function sqlWriterReleaseStore(exec: RawSql): WriterReleaseStore {
     recoveringTopologyChanges: () => exec.executeRaw<RecoveringTopologyRow>(RECOVERING_TOPOLOGY_SQL),
     releaseEffects: which => exec.executeRaw<ReleaseEffectRow>(which === 'failed' ? FAILED_EFFECTS_SQL : BLOCKING_EFFECTS_SQL),
     async hasRecoveringEffect() { return (await exec.executeRaw('SELECT id FROM persistence_effects WHERE recovery IS NOT NULL LIMIT 1')).length > 0; },
-    liveLeases: () => exec.executeRaw<LiveLeaseRow>(LIVE_LEASES_SQL, [PAGE_EMBEDDING_LEASE_PREFIX]),
+    liveLeases: () => exec.executeRaw<LiveLeaseRow>(LIVE_LEASES_SQL, [PAGE_EMBEDDING_LEASE_PREFIX, SWEEP_LINKS_LOCK_PREFIX]),
     liveWorktreeRoots: () => exec.executeRaw<WorktreeRootRow>(LIVE_WORKTREE_ROOTS_SQL),
     claimRoots: () => exec.executeRaw<ClaimRootRow>(CLAIM_ROOTS_SQL),
     async boundSourceIds() {

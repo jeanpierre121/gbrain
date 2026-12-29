@@ -15,7 +15,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
-import { PAGE_EMBEDDING_LEASE_PREFIX } from '../page-embedding-lease.ts';
+import { PAGE_EMBEDDING_LEASE_PREFIX, SWEEP_LINKS_LOCK_PREFIX } from '../page-embedding-lease.ts';
 import { assertWriterAdminState } from '../persistence/admin-intent.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../persistence/admin-contract.ts';
 import { assertWriterAdminUnlocked } from '../persistence/admin-lock.ts';
@@ -98,7 +98,7 @@ const WRITER_ADMIN_STATE_SQL = `SELECT (jsonb_build_object(
     'bindings', (SELECT jsonb_agg(jsonb_build_array(source_id,source_incarnation,worktree_id,relative_path,topology_generation::text) ORDER BY source_id COLLATE "C") FROM persistence_source_bindings),
     'hosts', (SELECT jsonb_agg(jsonb_build_array(worktree_id,host_id,local_path,coordination_path,git_durability) ORDER BY worktree_id,host_id) FROM persistence_host_bindings),
     'legacy_locks', (SELECT jsonb_agg(jsonb_build_array(id,holder_pid,holder_host,acquisition_token,acquired_at) ORDER BY id COLLATE "C") FROM gbrain_cycle_locks
-      WHERE NOT starts_with(id, $1))
+      WHERE NOT starts_with(id, $1) AND NOT starts_with(id, $2))
   ) || COALESCE((SELECT jsonb_build_object('claim_origins', value) FROM config WHERE key='persistence.claim_origins'), '{}'::jsonb))::text AS state`;
 
 /** The worktree's recorded manifest; null when it has none or the worktree is missing. */
@@ -136,7 +136,7 @@ export async function readWriterAdminState(engine: RawSql, opts: WriterAdminStat
     await engine.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR UPDATE');
     await engine.executeRaw('LOCK TABLE sources, config, persistence_worktrees, persistence_source_bindings, persistence_host_bindings, gbrain_cycle_locks IN SHARE ROW EXCLUSIVE MODE');
   }
-  const [row] = await engine.executeRaw<{ state: string }>(WRITER_ADMIN_STATE_SQL, [PAGE_EMBEDDING_LEASE_PREFIX]);
+  const [row] = await engine.executeRaw<{ state: string }>(WRITER_ADMIN_STATE_SQL, [PAGE_EMBEDDING_LEASE_PREFIX, SWEEP_LINKS_LOCK_PREFIX]);
   return row.state;
 }
 

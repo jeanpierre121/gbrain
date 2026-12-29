@@ -3,10 +3,12 @@
  *
  * Protects: a sweep reconciles only the recent fence pages the cycle's drain would take (due at their current revision,
  * not refused there), so the next sweep goes on where the last one stopped, and pages with a fact row edited in the
- * database since; sweeps that run together do not all extract the links of the same pages; a brain where every page is finished still fences new unfenced rows into a local folder
+ * database since or a page date set by a backfill; sweeps that run together do not all extract the links of the same pages,
+ * and one that finds the links taken waits a moment and then takes what is left; a brain where every page is finished still fences new unfenced rows into a local folder
  * and expires the facts of deleted pages; and the sweep's plan of rows to fence never counts the rows it cannot fence,
  * while the full plan (doctor, migration) keeps its counters.
- * Fails when: the sweep takes the newest pages whatever their mark, leaves an edited fact row, extracts links beside another sweep, skips the facts
+ * Fails when: the sweep takes the newest pages whatever their mark, leaves an edited fact row or a fact without its page's new date, extracts links beside
+ * another sweep, leaves a page saved during another sweep's links pass, reports a dead sweep's lock as a problem, skips the facts
  * pass when no page is due, or aggregates every unfenced row of a source that cannot fence any.
  * Why new: the sweep tests start from an empty brain and never run a second batch.
  * Seams: real PGLite (and Postgres through the e2e registration); `executeRaw` is wrapped only to record statements.
@@ -15,10 +17,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkStaleLocks } from '../src/commands/doctor/checks/routing-federation.ts';
+import { runBackfill } from '../src/core/backfill-base.ts';
+import { backfillEffectiveDate } from '../src/core/backfill-effective-date.ts';
+import { getBackfill } from '../src/core/backfill-registry.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
+import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
+import { inspectLegacyWriterLocks } from '../src/core/persistence/legacy-locks.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -95,6 +103,25 @@ for (const backend of testBackends()) {
       expect(await attempts()).toEqual(repaired);
     });
 
+    for (const [name, backfill] of [
+      ['reindex-frontmatter', () => backfillEffectiveDate(engine, { fresh: true })],
+      ['backfill effective_date', () => runBackfill(engine, getBackfill('effective_date')!.spec, { fresh: true })],
+    ] as const) test(`a page date set by ${name} reaches the facts of a finished page`, async () => {
+      await seed('notes/dated', claim('A claim without its own date'), 0);
+      await seed('notes/other', claim('Another claim'), 1);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = '{"date":"2024-05-06"}'::jsonb WHERE slug = 'notes/dated'`);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = '{"date":"2023-02-03"}'::jsonb, effective_date = '2023-02-03', effective_date_source = 'date' WHERE slug = 'notes/other'`);
+      await sweep();
+      const before = await attempts();
+      expect(Object.keys(before)).toEqual(['notes/dated', 'notes/other']);
+      await backfill();
+      await sweep();
+      expect(await engine.executeRaw(`SELECT valid_from::date::text AS day FROM facts WHERE source_markdown_slug = 'notes/dated' AND expired_at IS NULL`)).toEqual([{ day: '2024-05-06' }]);
+      const { 'notes/dated': dated, ...rest } = await attempts();
+      expect(dated).toStartWith('complete ');
+      expect(rest).toEqual({ 'notes/other': before['notes/other']! });
+    });
+
     test('a page whose fence is refused does not hold a batch slot until it changes', async () => {
       await seed('notes/bad', fenced(['| 1 | Broken row | fact |']), 0);
       await seed('notes/good', claim('Good claim'), 1);
@@ -140,6 +167,48 @@ for (const backend of testBackends()) {
       expect(report).toMatchObject({ linksExtracted: 1, skipped: [] });
       expect(await stale()).toBe(0);
       expect(await engine.executeRaw(`SELECT id FROM gbrain_cycle_locks WHERE id LIKE 'sweep-links:%'`)).toHaveLength(0);
+    });
+
+    test('a sweep that finds the links taken waits, then extracts only what the other sweep left', async () => {
+      await seed('notes/first', 'See [Other](notes/other).', 1);
+      await seed('notes/other', 'Other.', 2);
+      const handled: string[] = [];
+      let second: ReturnType<typeof sweep> | undefined;
+      const { acquireCycleLock, replaceDerivedLinks } = engine;
+      let refused = () => {};
+      const secondRefused = new Promise<void>(resolve => { refused = resolve; });
+      engine.acquireCycleLock = async (...args) => {
+        const held = await acquireCycleLock.apply(engine, args);
+        if (!held && args[0] === 'sweep-links:default') refused();
+        return held;
+      };
+      engine.replaceDerivedLinks = async (...args) => {
+        handled.push(args[0].slug);
+        if (!second) {
+          await seed('notes/late', 'See [Other](notes/other).', 0);
+          second = sweep(5);
+          await Promise.race([secondRefused, second]);
+        }
+        return replaceDerivedLinks.apply(engine, args);
+      };
+      try {
+        await sweep(5);
+        expect((await second!).skipped).toEqual([]);
+      } finally { Object.assign(engine, { acquireCycleLock, replaceDerivedLinks }); }
+      expect(handled.sort()).toEqual(['notes/first', 'notes/late', 'notes/other']);
+      expect(await engine.executeRaw(`SELECT slug FROM pages WHERE links_extracted_at IS NULL`)).toEqual([]);
+      expect(await engine.executeRaw(`SELECT f.slug FROM links l JOIN pages f ON f.id = l.from_page_id ORDER BY f.slug`)).toEqual([{ slug: 'notes/first' }, { slug: 'notes/late' }]);
+    });
+
+    test('the links lock of a dead sweep is no stale lock and no writer lock', async () => {
+      const reviewed = await writerAdminState(engine);
+      const lock = (await tryAcquireDbLock(engine, 'sweep-links:default', 1))!;
+      try {
+        await engine.executeRaw(`UPDATE gbrain_cycle_locks SET ttl_expires_at = now() - interval '1 hour', last_refreshed_at = now() - interval '1 hour' WHERE id = 'sweep-links:default'`);
+        expect(await checkStaleLocks(engine)).toMatchObject({ status: 'ok' });
+        expect(await inspectLegacyWriterLocks(engine)).toEqual([]);
+        expect(await writerAdminState(engine)).toBe(reviewed);
+      } finally { await lock.release(); }
     });
 
     test('the plan for fencing alone reads no fact of a source without a folder; the full plan still counts them', async () => {

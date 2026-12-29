@@ -15,6 +15,7 @@
 import type { BrainEngine } from './engine.ts';
 import type { BackfillSpec } from './backfill-base.ts';
 import { computeEffectiveDate } from './effective-date.ts';
+import { dropFactsReconcile } from './engine-sql/facts-purge.ts';
 import { loadBrainTimeZone } from './import-file.ts';
 import { computeEmotionalWeight } from './cycle/emotional-weight.ts';
 
@@ -111,6 +112,7 @@ function effectiveDateBackfill(): RegisteredBackfill {
         }
         return updates;
       },
+      afterUpdate: dropFactsReconcile,
       estimateRowsPerSecond: 5000, // pure computation, very fast
     },
   };
