@@ -22089,9 +22089,11 @@ __export(exports_fts_language, {
   chunkSearchVectorTriggerFnSql: () => chunkSearchVectorTriggerFnSql,
   factsFtsDocument: () => factsFtsDocument,
   factsFtsIndexSql: () => factsFtsIndexSql,
+  factsFtsVectors: () => factsFtsVectors,
   ftsLanguageIsPinned: () => ftsLanguageIsPinned,
   getFtsLanguage: () => getFtsLanguage,
   headStemsSql: () => headStemsSql,
+  joinFactsFtsVectors: () => joinFactsFtsVectors,
   pageSearchVectorSql: () => pageSearchVectorSql,
   pageSearchVectorTriggerFnSql: () => pageSearchVectorTriggerFnSql,
   pinFtsLanguage: () => pinFtsLanguage,
@@ -22147,12 +22149,19 @@ function headStemsSql(lang = getFtsLanguage()) {
      FROM unnest($1::text[]) AS h`;
 }
 function factsFtsDocument(alias, lang = getFtsLanguage()) {
+  return joinFactsFtsVectors(factsFtsVectors(alias, lang));
+}
+function factsFtsVectors(alias, lang = getFtsLanguage()) {
   const col = (c) => alias ? `${alias}.${c}` : c;
   const vector = (text) => `to_tsvector('${lang}'::regconfig, ${text})`;
   const slug = col("entity_slug");
-  const base = vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
-  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
-  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+  return {
+    words: vector(`${col("fact")} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`),
+    head: vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`)
+  };
+}
+function joinFactsFtsVectors({ words, head }) {
+  return `(${words} || CASE WHEN length(${head}) = 1 THEN ts_delete(${head}, tsvector_to_array(${words})) ELSE ''::tsvector END)`;
 }
 function factsFtsIndexSql(name, lang) {
   return `CREATE INDEX IF NOT EXISTS ${name} ON facts USING gin (${factsFtsDocument(null, lang)}) WHERE expired_at IS NULL`;

@@ -164,12 +164,23 @@ export function headStemsSql(lang: string = getFtsLanguage()): string {
  * keyword arm both build it here.
  */
 export function factsFtsDocument(alias: string | null, lang: string = getFtsLanguage()): string {
+  return joinFactsFtsVectors(factsFtsVectors(alias, lang));
+}
+
+/** The two parsed texts of the facts keyword document: the fact with its slug's words, and the slug leaf's head. */
+export function factsFtsVectors(alias: string | null, lang: string = getFtsLanguage()): { words: string; head: string } {
   const col = (c: string) => alias ? `${alias}.${c}` : c;
   const vector = (text: string) => `to_tsvector('${lang}'::regconfig, ${text})`;
   const slug = col('entity_slug');
-  const base = vector(`${col('fact')} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`);
-  const leafHead = vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`);
-  return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
+  return {
+    words: vector(`${col('fact')} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`),
+    head: vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`),
+  };
+}
+
+/** The facts keyword document from its two vectors; the SQL text is part of the `idx_facts_fts` definition. */
+export function joinFactsFtsVectors({ words, head }: { words: string; head: string }): string {
+  return `(${words} || CASE WHEN length(${head}) = 1 THEN ts_delete(${head}, tsvector_to_array(${words})) ELSE ''::tsvector END)`;
 }
 
 /** The facts keyword GIN index over active facts under `lang`, named `name` (facts/fts-index.ts builds and swaps it). */
