@@ -129,10 +129,10 @@ describe('what may not be seen stays out', () => {
     const pending = turn(NAMES, slow, { deadlineMs: 1_500 });
     await reached;
     const res = await pending;
+    answer();
     expect(res.degradedReason).toBe('server_budget');
     expect(res.pointers).toEqual([]);
     expect(res.text).not.toContain('acme-example');
-    answer();
   });
 
   test('a source closed by a restore shows nothing, also when its marks cannot be read', async () => {
