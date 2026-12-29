@@ -909,7 +909,7 @@ export async function resolveStrictEntityReference(
       const rows = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
         `SELECT p.slug, p.title, p.type FROM pages p
           WHERE p.source_id = $1 AND p.deleted_at IS NULL${policy} AND NOT ${retiredPageSql('p')}
-            AND (lower(p.title) = $2 OR lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+            AND (lower(p.title) = $2 OR p.title % $2 OR p.slug ILIKE '%' || $3 || '%')
           ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
           LIMIT 5`,
         params,
@@ -963,7 +963,7 @@ export async function entityReferenceCandidates(
   const near = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
     `SELECT p.slug, p.title, p.type FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}${nearPolicy}
-        AND (lower(p.title) = $2 OR lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+        AND (lower(p.title) = $2 OR p.title % $2 OR p.slug ILIKE '%' || $3 || '%')
       ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
       LIMIT 20`,
     nearParams,
@@ -1316,7 +1316,7 @@ async function tryFuzzyMatch(
          AND NOT ${retiredPageSql('pages')}${policy}
          AND (
            lower(title) = $2
-           OR lower(title) % $2
+           OR title % $2
            OR slug ILIKE '%' || $3 || '%'
          )
        ORDER BY score DESC, slug ASC
