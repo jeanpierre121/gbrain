@@ -230,10 +230,10 @@ export async function runMaintenanceSweep(
         // subquery) rather than every row a bulk-sync day may have touched.
         // Only the pages the cycle's drain would take (facts/reconcile-watermark.ts) are reconciled, so each sweep goes on
         // where the last one stopped, plus pages with a fact row changed after their mark, so a row edited in the database
-        // is put back. Pages with no fact row left come last: a fence can be empty for good, and must not hold up the rest.
+        // is put back. Pages with no fact row left come last, three a sweep in turn: a fence can be empty for good.
         // A window with fence pages but none due still runs the source-wide steps.
         const rows = await engine.executeRaw<{ slug: string; due: number }>(
-          `SELECT p.slug, CASE WHEN NOT ${RETRYABLE} THEN 0
+          `SELECT slug, due FROM (SELECT p.slug, p.updated_at, r.reconciled_at, CASE WHEN NOT ${RETRYABLE} THEN 0
                     WHEN ${DUE} OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = p.slug
                      AND f.row_num IS NOT NULL AND f.last_written_at > r.reconciled_at) THEN 2
                     WHEN NOT ${OWNS_FENCE_ROWS} THEN 1 ELSE 0 END AS due FROM (
@@ -246,15 +246,15 @@ export async function runMaintenanceSweep(
            ) AS p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
             WHERE p.compiled_truth LIKE $3
                OR (p.body_storage = 'segmented' AND EXISTS (SELECT 1 FROM page_body_manifest m
-                     WHERE m.page_id = p.id AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots <> '[]'::jsonb))
-            ORDER BY due DESC, p.updated_at DESC
+                     WHERE m.page_id = p.id AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots <> '[]'::jsonb))) AS c
+            ORDER BY due DESC, CASE WHEN due = 1 THEN reconciled_at END, updated_at DESC
             LIMIT $5`,
           [sourceId, cutoffIso, `%${FACTS_FENCE_BEGIN_MARKER}%`, FENCE_LIKE_SCAN_CAP, batchLimit],
         );
         if (rows.length > 0) {
           const { runExtractFacts } = await import('./cycle/extract-facts.ts');
           const r = await runExtractFacts(engine, {
-            slugs: rows.filter(row => row.due > 0).map(row => row.slug),
+            slugs: [...rows.filter(row => row.due === 2), ...rows.filter(row => row.due === 1).slice(0, 3)].map(row => row.slug),
             sourceId,
             signal: budgetController.signal,
             deletedPageBudgetMs: Math.min(2_000, Math.floor(Math.max(0, deadline - now()) / 4)),
@@ -686,7 +686,7 @@ async function inLinksTurn<Row>(engine: BrainEngine, ctx: Pick<PassCtx, 'sourceI
   recent: Row[], readRecent: () => Promise<Row[]>, run: (rows: Row[]) => Promise<void>): Promise<void> {
   const [{ tryWithDbElection }, { SWEEP_LINKS_LOCK_PREFIX }, { abortableSleep }] = await Promise.all([import('./db-lock.ts'), import('./page-embedding-lease.ts'), import('./retry.ts')]);
   for (let waitMs = 100, waited = 0; ; waited += waitMs, waitMs = Math.min(waitMs * 2, 800)) {
-    if (await tryWithDbElection(engine, SWEEP_LINKS_LOCK_PREFIX + ctx.sourceId, 1, async () => { await run(waited ? await readRecent() : recent); return true; })) return;
+    if (await tryWithDbElection(engine, SWEEP_LINKS_LOCK_PREFIX + ctx.sourceId, 1, async () => { await run(waited ? await readRecent() : recent); return true; }, { releaseRetry: { budgetMs: 1_000 } })) return;
     if (waited >= 3_000 || !await abortableSleep(waitMs, ctx.budgetSignal).then(() => true, () => false)) return ctx.skip('links_timeline_busy');
     if ((await readRecent()).length === 0) return;
   }

@@ -8,16 +8,18 @@
  * and expires the facts of deleted pages; and the sweep's plan of rows to fence never counts the rows it cannot fence,
  * while the full plan (doctor, migration) keeps its counters.
  * Fails when: the sweep takes the newest pages whatever their mark, leaves an edited fact row or a fact without its page's new date, extracts links beside
- * another sweep, leaves a page saved during another sweep's links pass, reports a dead sweep's lock as a problem, skips the facts
+ * another sweep, leaves a page saved during another sweep's links pass, reports a dead sweep's lock as a problem or lets `gbrain migrate`
+ * wait for it, reads every page with an empty fence in each sweep, skips the facts
  * pass when no page is due, or aggregates every unfenced row of a source that cannot fence any.
  * Why new: the sweep tests start from an empty brain and never run a second batch.
  * Seams: real PGLite (and Postgres through the e2e registration); `executeRaw` is wrapped only to record statements.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkStaleLocks } from '../src/commands/doctor/checks/routing-federation.ts';
+import { quiesceAutopilot } from '../src/commands/migrate-engine.ts';
 import { runBackfill } from '../src/core/backfill-base.ts';
 import { backfillEffectiveDate } from '../src/core/backfill-effective-date.ts';
 import { getBackfill } from '../src/core/backfill-registry.ts';
@@ -30,6 +32,7 @@ import { inspectLegacyWriterLocks } from '../src/core/persistence/legacy-locks.t
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const KEYLESS: CapabilityReport = { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' };
 
@@ -119,6 +122,19 @@ for (const backend of testBackends()) {
       expect((await attempts())['notes/empty']).toStartWith('complete ');
       await sweep(1);
       expect(await factsOf('notes/older')).toEqual(['Older claim']);
+    });
+
+    test('pages with an empty fence take turns, three a sweep, so an older page that lost its rows gets them back', async () => {
+      await seed('notes/wiped', claim('Kept claim'), 9);
+      for (let i = 0; i < 6; i++) await seed(`notes/empty${i}`, fenced([]), i);
+      await sweep(20);
+      await engine.executeRaw(`DELETE FROM facts WHERE source_markdown_slug = 'notes/wiped'`);
+      const before = await attempts();
+      await sweep(20);
+      const after = await attempts();
+      expect(Object.keys(after).filter(slug => after[slug] !== before[slug])).toHaveLength(3);
+      for (let i = 0; i < 3; i++) await sweep(2);
+      expect(await factsOf('notes/wiped')).toEqual(['Kept claim']);
     });
 
     for (const [name, backfill] of [
@@ -227,6 +243,26 @@ for (const backend of testBackends()) {
         expect(await inspectLegacyWriterLocks(engine)).toEqual([]);
         expect(await writerAdminState(engine)).toBe(reviewed);
       } finally { await lock.release(); }
+    });
+
+    test('gbrain migrate does not wait for the links lock of a dead sweep', async () => {
+      const lock = (await tryAcquireDbLock(engine, 'sweep-links:default', 1))!;
+      const said = spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await withEnv({ GBRAIN_HOME: dir, GBRAIN_MIGRATE_QUIESCE_SECONDS: '1' }, async () => (await quiesceAutopilot(engine))!());
+        expect(said.mock.calls).toEqual([]);
+      } finally { said.mockRestore(); await lock.release(); }
+    });
+
+    test('a sweep whose database is gone when it gives the links back ends soon', async () => {
+      await seed('notes/linked', 'Text.', 0);
+      const gone = spyOn(engine, 'releaseCycleLock').mockImplementation(async () => { throw Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED' }); });
+      const started = performance.now();
+      try {
+        await sweep();
+        expect(gone).toHaveBeenCalled();
+      } finally { gone.mockRestore(); await engine.executeRaw(`DELETE FROM gbrain_cycle_locks`); }
+      expect(performance.now() - started).toBeLessThan(8_000);
     });
 
     test('the plan for fencing alone reads no fact of a source without a folder; the full plan still counts them', async () => {

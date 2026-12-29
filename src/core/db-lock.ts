@@ -1065,8 +1065,9 @@ export async function tryWithDbElection<T>(
   lockId: string,
   ttlMinutes: number,
   fn: () => Promise<T>,
+  opts?: TryAcquireDbLockOpts,
 ): Promise<T | null> {
-  const handle = await tryAcquireDbLock(engine, lockId, ttlMinutes);
+  const handle = await tryAcquireDbLock(engine, lockId, ttlMinutes, opts);
   if (!handle) return null;
   try {
     return await fn();

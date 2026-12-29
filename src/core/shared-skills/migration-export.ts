@@ -16,6 +16,7 @@ import { activateSharedSkillPersistence } from '../persistence/skill-activation.
 import { flushTopologyDirectory } from '../persistence/topology-filesystem.ts';
 import { assertExportProjectionRoundtrip } from './migration-projection.ts';
 import { registerLocalWriter } from '../persistence/identity.ts';
+import { NOT_PAGE_EMBEDDING_LEASE } from '../page-embedding-lease.ts';
 import { checkedContentRoot, sameInventory, setupHash } from './setup-files.ts';
 import { installPackagedSharedSkills } from './setup.ts';
 import { sameRootIdentity, serializeFilesystemId, type RootFilesystemIdentity } from './receipt-root.ts';
@@ -194,7 +195,7 @@ export async function exportDatabaseContent(ctx: OperationContext, options: Data
   }
   await assertPackagedSkillSource(ctx.engine, options.sourceId);
   if (!options.dryRun && options.confirmQuiesced && ((await ctx.engine.executeRaw(
-    'SELECT id FROM gbrain_cycle_locks WHERE $1::uuid IS NULL OR acquisition_token IS DISTINCT FROM $1::uuid LIMIT 1',
+    `SELECT id FROM gbrain_cycle_locks WHERE ($1::uuid IS NULL OR acquisition_token IS DISTINCT FROM $1::uuid) AND ${NOT_PAGE_EMBEDDING_LEASE} LIMIT 1`,
     [options.ownLeaseToken ?? null])).length ||
     (await ctx.engine.executeRaw("SELECT id FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL LIMIT 1")).length)) {
     throw opError('writer_not_quiesced', 'Active maintenance locks or durable writes remain; finish or recover them before exporting.',
