@@ -3,7 +3,7 @@
  *
  * Protects: a sweep reconciles only the recent fence pages the cycle's drain would take (due at their current revision,
  * not refused there), so the next sweep goes on where the last one stopped, and pages with a fact row edited in the
- * database since or a page date set by a backfill; sweeps that run together do not all extract the links of the same pages,
+ * database since, no fact row left, or a page date set by a backfill; sweeps that run together do not all extract the links of the same pages,
  * and one that finds the links taken waits a moment and then takes what is left; a brain where every page is finished still fences new unfenced rows into a local folder
  * and expires the facts of deleted pages; and the sweep's plan of rows to fence never counts the rows it cannot fence,
  * while the full plan (doctor, migration) keeps its counters.
@@ -101,6 +101,24 @@ for (const backend of testBackends()) {
       expect(repaired['notes/other']).toBe(before['notes/other']);
       await sweep();
       expect(await attempts()).toEqual(repaired);
+    });
+
+    test('a page that lost all its fact rows gets them back, but a page with an empty fence never holds up a due one', async () => {
+      await seed('notes/wiped', claim('Kept claim'), 0);
+      await sweep();
+      await engine.executeRaw(`DELETE FROM facts WHERE source_markdown_slug = 'notes/wiped'`);
+      await sweep();
+      expect(await factsOf('notes/wiped')).toEqual(['Kept claim']);
+      const repaired = await attempts();
+      await sweep();
+      expect(await attempts()).toEqual(repaired);
+
+      await seed('notes/empty', fenced([]), -1);
+      await seed('notes/older', claim('Older claim'), 1);
+      await sweep(1);
+      expect((await attempts())['notes/empty']).toStartWith('complete ');
+      await sweep(1);
+      expect(await factsOf('notes/older')).toEqual(['Older claim']);
     });
 
     for (const [name, backfill] of [

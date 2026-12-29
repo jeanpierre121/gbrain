@@ -62,7 +62,7 @@ import { TextScanLimitError } from './text-scan.ts';
 import { recordLinkExtractionFailures } from './persistence/links-extraction-holds.ts';
 import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
 import { speakerOf } from './context/session-speaker.ts';
-import { DUE, RETRYABLE } from './engine-sql/facts-purge.ts';
+import { DUE, OWNS_FENCE_ROWS, RETRYABLE } from './engine-sql/facts-purge.ts';
 
 /** Delay before the serve-startup sweep fires (post-connect settle). */
 export const STARTUP_SWEEP_DELAY_MS = 3_000;
@@ -230,11 +230,14 @@ export async function runMaintenanceSweep(
         // subquery) rather than every row a bulk-sync day may have touched.
         // Only the pages the cycle's drain would take (facts/reconcile-watermark.ts) are reconciled, so each sweep goes on
         // where the last one stopped, plus pages with a fact row changed after their mark, so a row edited in the database
-        // is put back. A window with fence pages but none due still runs the source-wide steps.
-        const rows = await engine.executeRaw<{ slug: string; due: boolean }>(
-          `SELECT p.slug, ((${DUE} OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = p.slug
-                     AND f.row_num IS NOT NULL AND f.last_written_at > r.reconciled_at)) AND ${RETRYABLE}) AS due FROM (
-             SELECT id, slug, compiled_truth, body_storage, updated_at, knowledge_revision FROM pages
+        // is put back. Pages with no fact row left come last: a fence can be empty for good, and must not hold up the rest.
+        // A window with fence pages but none due still runs the source-wide steps.
+        const rows = await engine.executeRaw<{ slug: string; due: number }>(
+          `SELECT p.slug, CASE WHEN NOT ${RETRYABLE} THEN 0
+                    WHEN ${DUE} OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = p.slug
+                     AND f.row_num IS NOT NULL AND f.last_written_at > r.reconciled_at) THEN 2
+                    WHEN NOT ${OWNS_FENCE_ROWS} THEN 1 ELSE 0 END AS due FROM (
+             SELECT id, source_id, slug, compiled_truth, body_storage, updated_at, knowledge_revision FROM pages
               WHERE source_id = $1
                 AND deleted_at IS NULL
                 AND updated_at >= $2::timestamptz
@@ -251,7 +254,7 @@ export async function runMaintenanceSweep(
         if (rows.length > 0) {
           const { runExtractFacts } = await import('./cycle/extract-facts.ts');
           const r = await runExtractFacts(engine, {
-            slugs: rows.filter(row => row.due).map(row => row.slug),
+            slugs: rows.filter(row => row.due > 0).map(row => row.slug),
             sourceId,
             signal: budgetController.signal,
             deletedPageBudgetMs: Math.min(2_000, Math.floor(Math.max(0, deadline - now()) / 4)),
