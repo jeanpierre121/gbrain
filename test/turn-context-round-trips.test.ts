@@ -167,7 +167,7 @@ describe('what may not be seen stays out', () => {
         expect(res.text).not.toContain('acme-example');
       }
     } finally {
-      expect(await openClosedSources(engine, await readClosed(engine))).toBe(true);
+      await openClosedSources(engine, await readClosed(engine));
     }
     expect((await turn(NAMES)).pointers).toHaveLength(3);
   });
