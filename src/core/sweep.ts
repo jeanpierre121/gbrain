@@ -230,12 +230,14 @@ export async function runMaintenanceSweep(
         // subquery) rather than every row a bulk-sync day may have touched.
         // Only the pages the cycle's drain would take (facts/reconcile-watermark.ts) are reconciled, so each sweep goes on
         // where the last one stopped, plus pages with a fact row changed after their mark, so a row edited in the database
-        // is put back. Pages with no fact row left come last, three a sweep in turn: a fence can be empty for good.
+        // is put back. A page that was tried and could not finish goes behind the others, so it cannot hold their place.
+        // Pages with no fact row left come last, three a sweep in turn: a fence can be empty for good.
         // A window with fence pages but none due still runs the source-wide steps.
         const rows = await engine.executeRaw<{ slug: string; due: number }>(
-          `SELECT slug, due FROM (SELECT p.slug, p.updated_at, r.reconciled_at, CASE WHEN NOT ${RETRYABLE} THEN 0
+          `SELECT slug, due FROM (SELECT p.slug, p.updated_at, r.attempted_at, CASE WHEN NOT ${RETRYABLE} THEN 0
                     WHEN ${DUE} OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = p.slug
-                     AND f.row_num IS NOT NULL AND f.last_written_at > r.reconciled_at) THEN 2
+                     AND f.row_num IS NOT NULL AND f.last_written_at > r.reconciled_at)
+                     THEN CASE WHEN r.outcome <> 'complete' AND r.attempted_revision = p.knowledge_revision THEN 2 ELSE 3 END
                     WHEN NOT ${OWNS_FENCE_ROWS} THEN 1 ELSE 0 END AS due FROM (
              SELECT id, source_id, slug, compiled_truth, body_storage, updated_at, knowledge_revision FROM pages
               WHERE source_id = $1
@@ -247,14 +249,14 @@ export async function runMaintenanceSweep(
             WHERE p.compiled_truth LIKE $3
                OR (p.body_storage = 'segmented' AND EXISTS (SELECT 1 FROM page_body_manifest m
                      WHERE m.page_id = p.id AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots <> '[]'::jsonb))) AS c
-            ORDER BY due DESC, CASE WHEN due = 1 THEN reconciled_at END, updated_at DESC
+            ORDER BY due DESC, CASE WHEN due < 3 THEN attempted_at END, updated_at DESC
             LIMIT $5`,
           [sourceId, cutoffIso, `%${FACTS_FENCE_BEGIN_MARKER}%`, FENCE_LIKE_SCAN_CAP, batchLimit],
         );
         if (rows.length > 0) {
           const { runExtractFacts } = await import('./cycle/extract-facts.ts');
           const r = await runExtractFacts(engine, {
-            slugs: [...rows.filter(row => row.due === 2), ...rows.filter(row => row.due === 1).slice(0, 3)].map(row => row.slug),
+            slugs: [...rows.filter(row => row.due > 1), ...rows.filter(row => row.due === 1).slice(0, 3)].map(row => row.slug),
             sourceId,
             signal: budgetController.signal,
             deletedPageBudgetMs: Math.min(2_000, Math.floor(Math.max(0, deadline - now()) / 4)),

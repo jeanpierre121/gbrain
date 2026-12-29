@@ -4,7 +4,7 @@
  * Protects: a sweep reconciles only the recent fence pages the cycle's drain would take (due at their current revision,
  * not refused there), so the next sweep goes on where the last one stopped, and pages with a fact row edited in the
  * database since, no fact row left, or a page date set by a backfill; sweeps that run together do not all extract the links of the same pages,
- * and one that finds the links taken waits a moment and then takes what is left; a brain where every page is finished still fences new unfenced rows into a local folder
+ * and one that finds the links taken waits a moment and then takes what is left; a page that can not finish never holds up the others; a brain where every page is finished still fences new unfenced rows into a local folder
  * and expires the facts of deleted pages; and the sweep's plan of rows to fence never counts the rows it cannot fence,
  * while the full plan (doctor, migration) keeps its counters.
  * Fails when: the sweep takes the newest pages whatever their mark, leaves an edited fact row or a fact without its page's new date, extracts links beside
@@ -135,6 +135,25 @@ for (const backend of testBackends()) {
       expect(Object.keys(after).filter(slug => after[slug] !== before[slug])).toHaveLength(3);
       for (let i = 0; i < 3; i++) await sweep(2);
       expect(await factsOf('notes/wiped')).toEqual(['Kept claim']);
+    });
+
+    test('a page that can not finish lets the older pages go first, and is tried again after them', async () => {
+      await seed('notes/stuck', claim('First claim'), 0);
+      await sweep(1);
+      await engine.executeRaw(`UPDATE pages SET compiled_truth = $1 WHERE slug = 'notes/stuck'`, [claim('In the database')]);
+      await seed('notes/older', claim('Older claim'), 1);
+      const checkout = mkdtempSync(join(dir, 'checkout-'));
+      mkdirSync(join(checkout, 'notes'));
+      writeFileSync(join(checkout, 'notes', 'stuck.md'), claim('In the file'));
+      await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [checkout]);
+      await sweep(1);
+      const first = (await attempts())['notes/stuck'];
+      expect(first).toStartWith('deferred ');
+      await sweep(1);
+      expect(await factsOf('notes/older')).toEqual(['Older claim']);
+      expect((await attempts())['notes/stuck']).toBe(first);
+      await sweep(1);
+      expect((await attempts())['notes/stuck']).not.toBe(first);
     });
 
     for (const [name, backfill] of [
