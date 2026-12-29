@@ -83,7 +83,8 @@ export async function settleUnchangedImports(engine: BrainEngine, files: readonl
   const rest: string[] = [];
   for (let i = 0; i < files.length;) {
     if (signal?.aborted) return [...rest, ...files.slice(i)];
-    const batch = named.slice(i, i + nextImportBatch(files, i, true, BATCH_MAX_FILES).length);
+    let batch: NamedFile[];
+    try { batch = named.slice(i, i + nextImportBatch(files, i, true, BATCH_MAX_FILES).length); } catch { return [...rest, ...files.slice(i)]; }
     // Two files with one slug are imported in their order: which of them owns the page depends on it.
     const asked = batch.filter(file => file.slug && filesOf.get(file.slug) === 1 && isMarkdownFilePath(file.sourcePath) && !held(file.sourcePath));
     const unchanged = asked.length ? await throughConnectionLoss(engine, () => unchangedResults(engine, asked, opts), SETTLE_PAUSES_MS.slice(0, 4)).catch(() => null)

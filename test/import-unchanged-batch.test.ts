@@ -13,7 +13,7 @@
  * 4. Seams: none; the engine's batch read is wrapped to let another writer in after it.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runImport } from '../src/commands/import.ts';
@@ -209,6 +209,13 @@ for (const backend of testBackends()) describe(`unchanged files of an unmanaged 
     const dropped = spyOn(engine, 'readPageSnapshotsBatch').mockImplementationOnce(async () => { throw Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED' }); });
     try { expect(await run(f.root)).toMatchObject({ imported: 0, skipped: 5, errors: 0, failures: [] }); expect(dropped).toHaveBeenCalledTimes(backend === 'postgres' ? 2 : 1); } finally { dropped.mockRestore(); }
   }, 240_000);
+
+  test('a folder that can no longer be read after the walk leaves its files to their own import', async () => {
+    const f = folder({ 'a.md': note('A'), 'gone/b.md': note('B'), 'z.md': note('Z') });
+    await run(f.root);
+    rmSync(f.path('gone'), { recursive: true }); symlinkSync('gone', f.path('gone'));
+    expect((await left(f, ['a.md', 'gone/b.md', 'z.md'])).rest).toContain('gone/b.md');
+  });
 
   test('the callback hears of every file once, a held file is not judged, and a file with a warning warns once', async () => {
     const f = folder({ 'a.md': note('A'), 'b.md': note('B'), 'c.md': note('C'), 'held.md': note('Held'), 'long.md': note('Long', 'made-up words on a long line\n'.repeat(3000)), 'other-slug.md': note('Other', undefined, 'slug: somewhere/else\n') });
