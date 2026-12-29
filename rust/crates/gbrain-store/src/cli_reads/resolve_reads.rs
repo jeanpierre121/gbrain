@@ -113,7 +113,7 @@ impl Store {
 
     /// `readTrigramCandidates(sourceId, { arm, titleLc, slugFragment, privacy })`: the live,
     /// non-retired pages of the source whose lowered title is trigram-similar to `title_lc`
-    /// (`lower(title) % $2`, the f32 similarity widened against the f64 threshold) or whose slug
+    /// (`title % $2`, the f32 similarity widened against the f64 threshold) or whose slug
     /// contains `slug_fragment` (`slug ILIKE '%' || $3 || '%'`, wildcards kept), that the page
     /// policy (when given) does not hide; best `GREATEST` of the two real similarities first, ties
     /// by slug bytes; five rows (`same_name`, `fuzzy`) or twenty (`near`). Only `fuzzy` returns

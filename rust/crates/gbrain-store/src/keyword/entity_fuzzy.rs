@@ -6,7 +6,7 @@
 //!        GREATEST(similarity(lower(title), $2), similarity(slug, $3)) AS score
 //! FROM pages
 //! WHERE source_id = $1 AND deleted_at IS NULL AND NOT <retiredPageSql>
-//!   AND (lower(title) % $2 OR slug ILIKE '%' || $3 || '%')
+//!   AND (title % $2 OR slug ILIKE '%' || $3 || '%')
 //! ORDER BY score DESC, slug ASC LIMIT 5
 //! ```
 //!
