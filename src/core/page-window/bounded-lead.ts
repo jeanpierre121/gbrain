@@ -53,6 +53,9 @@ export function boundedRawPrefix(body: string | null | undefined, maxBytes: numb
   return prefix;
 }
 
+/** A prompt shows fewer pages than this; a longer list leaves database connections to other callers. */
+const OVERLAYS_AT_ONCE = 5;
+
 /** Whether a raw prefix must be re-read with the withdrawal overlay before it is shown. */
 export function prefixNeedsOverlay(prefix: string | null | undefined): boolean {
   return typeof prefix === 'string' && prefix.includes('gbrain:facts:begin');
@@ -91,8 +94,11 @@ export async function overlaidBoundedRows<T extends { slug: string; source_id: s
             { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth);
         } catch { return undefined; }
       };
-      for (const [key, lead] of await Promise.all([...batch.snapshots].map(async ([key, snapshot]) => [key, await leadOf(key, snapshot)] as const))) {
-        if (lead !== undefined) overlaid.set(key, lead);
+      const read = [...batch.snapshots];
+      for (let at = 0; at < read.length; at += OVERLAYS_AT_ONCE) {
+        for (const [key, lead] of await Promise.all(read.slice(at, at + OVERLAYS_AT_ONCE).map(async ([key, snapshot]) => [key, await leadOf(key, snapshot)] as const))) {
+          if (lead !== undefined) overlaid.set(key, lead);
+        }
       }
       rest = rest.slice(Math.max(1, batch.covered));
     }

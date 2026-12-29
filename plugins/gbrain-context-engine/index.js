@@ -15271,9 +15271,12 @@ async function overlaidBoundedRows(engine, rows, opts) {
           return;
         }
       };
-      for (const [key, lead] of await Promise.all([...batch.snapshots].map(async ([key, snapshot]) => [key, await leadOf(key, snapshot)]))) {
-        if (lead !== undefined)
-          overlaid.set(key, lead);
+      const read = [...batch.snapshots];
+      for (let at = 0;at < read.length; at += OVERLAYS_AT_ONCE) {
+        for (const [key, lead] of await Promise.all(read.slice(at, at + OVERLAYS_AT_ONCE).map(async ([key, snapshot]) => [key, await leadOf(key, snapshot)]))) {
+          if (lead !== undefined)
+            overlaid.set(key, lead);
+        }
       }
       rest = rest.slice(Math.max(1, batch.covered));
     }
@@ -15282,6 +15285,7 @@ async function overlaidBoundedRows(engine, rows, opts) {
   }
   return bounded.map((row) => prefixNeedsOverlay(row.compiled_truth) ? { ...row, compiled_truth: overlaid.get(pageSnapshotKey(row.source_id, row.slug)) ?? "" } : row);
 }
+var OVERLAYS_AT_ONCE = 5;
 var init_bounded_lead = __esm(() => {
   init_page_shape();
   init_page_snapshot_batch();

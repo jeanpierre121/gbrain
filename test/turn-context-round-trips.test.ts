@@ -34,6 +34,14 @@ const rowsOf = (names: readonly string[]) => names.map(name => ({ slug: slugOf(n
 let engine: PGLiteEngine;
 let depth: ReturnType<typeof recordStatementDepth>;
 
+/** A page with one withdrawn and one kept claim. */
+async function putWithdrawn(name: string) {
+  await engine.putPage(slugOf(name), { type: 'person', title: name, compiled_truth: body(name) });
+  await engine.executeRaw(
+    `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2))`,
+    [slugOf(name), `${name} withdrawn claim`]);
+}
+
 /** The engine with some members replaced, the way a failing database or a lesser engine answers. */
 function engineWith(members: Partial<Record<keyof BrainEngine, unknown>>): BrainEngine {
   return new Proxy(engine as BrainEngine, {
@@ -56,12 +64,7 @@ beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
-  for (const name of NAMES) {
-    await engine.putPage(slugOf(name), { type: 'person', title: name, compiled_truth: body(name) });
-    await engine.executeRaw(
-      `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2))`,
-      [slugOf(name), `${name} withdrawn claim`]);
-  }
+  for (const name of NAMES) await putWithdrawn(name);
   await engine.setPageAliases(slugOf('Alice Example'), 'default', [normalizeAlias('Ali Exemplar')]);
   depth = recordStatementDepth(engine);
 }, 120_000);
@@ -84,6 +87,22 @@ describe('independent reads go out together', () => {
     await turn(NAMES);
     expect(depthOf(sql => sql.includes('page_aliases'))).toEqual(depthOf(sql => sql.includes('AS compiled_truth') && /lower\(p?\.?title\)/i.test(sql)));
     expect(depthOf(sql => /max\(marks\)/i.test(sql))).toEqual(depthOf(sql => /FROM config\b/.test(sql)));
+  });
+
+  test('a long list of pages never has more than five overlays out, and every page keeps its own lead', async () => {
+    const many = Array.from({ length: 13 }, (_, i) => `Listed ${String(i).padStart(2, '0')}`);
+    for (const name of many) await putWithdrawn(name);
+    let out = 0, most = 0;
+    const counting = engineWith({ executeRaw: async (sql: string, params?: unknown[]) => {
+      most = Math.max(most, ++out);
+      try { return await engine.executeRaw(sql, params); } finally { out--; }
+    } });
+    const leads = await overlaidBoundedRows(counting, rowsOf(many), { excludePrivate: true });
+    expect(most).toBe(5);
+    many.forEach((name, i) => {
+      expect(leads[i]!.compiled_truth).toContain(`| ${name} kept claim`);
+      expect(leads[i]!.compiled_truth).toContain(`~~${name} withdrawn claim~~`);
+    });
   });
 });
 
