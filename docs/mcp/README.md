@@ -230,6 +230,10 @@ Remote MCP `recall` responses whose JSON body exceeds 23,000 UTF-8 bytes are aut
 
 When trimmed or compacted, the response adds `truncated: true`, `total_available`, and `inline_budget` (with kept/dropped counts and a `continuation` guide naming `get_page("slug", source_id=...)` where callable, plus `around_chunk_id` on `full`). When rows are dropped, feedback handles (`answer_id`/`feedback`) are suppressed so ratings never update unseen pages, and `delivered`/`delivery` diagnostics are reconciled to the returned rows. Compacted replies reserve per-row `room_access` headroom before room marking so room counts, notices, and audit entries match the emitted rows without shortening room-scoped reads. Responses already within 23,000 bytes pass through untouched. Pass an explicit `budget_tokens` (or `limit`, `max_chars`, or `return_unit` where exposed) — or set `gbrain config set mcp.result_rows full` — to bypass inline compaction; local CLI and thin CLI (`X-Gbrain-Client`) calls are never compacted.
 
+### Long replies in Claude Code
+
+Claude Code shows a tool reply whole up to 50,000 characters. Of a longer one the model gets a 2 KB preview and a file path, unless the tool declares a larger size. `search`, `query`, `recall`, `get_page` and `search_exact` declare 200,000 characters (`_meta: { "anthropic/maxResultSizeChars": 200000 }` in `tools/list`), so their long replies reach the model whole. A client that does not know this field ignores it. To make replies shorter, pass a smaller `limit`, or `snippet_chars` on the full surface.
+
 ### Fact rows in `query`
 
 `query` can return saved facts as rows of their own, after the page rows and

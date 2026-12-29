@@ -1,6 +1,10 @@
 import type { OperationMeta, ParamDef } from '../core/ops/contract.ts';
 import { renderToolDescription, type CallableToolPredicate } from '../core/operations-descriptions.ts';
 
+/** The tools whose replies can pass the 50,000 characters that Claude Code shows of a tool that declares no size. */
+const LONG_REPLY_TOOLS = new Set(['search', 'query', 'recall', 'get_page', 'search_exact']);
+const LONG_REPLY_CHARS = 200_000;
+
 export interface McpToolDef {
   name: string;
   description: string;
@@ -22,6 +26,8 @@ export interface McpToolDef {
     destructiveHint?: boolean;
     idempotentHint?: boolean;
   };
+  /** Client hints, never shown to the model. Without `anthropic/maxResultSizeChars` Claude Code shows 2 KB of a reply over 50,000 characters. */
+  _meta?: Record<string, unknown>;
 }
 
 /**
@@ -120,8 +126,8 @@ export function toolAnnotations(op: OperationMeta): McpToolDef['annotations'] | 
 /**
  * Build MCP tool definitions from operations.
  *
- * Default emission (no opts / strictParams false) is BYTE-IDENTICAL to the
- * pre-WP3 output — pinned by test/mcp-tool-defs.test.ts. With
+ * Default emission (no opts / strictParams false) has the exact shape that
+ * test/mcp-tool-defs.test.ts pins, and `LONG_REPLY_TOOLS` carry `_meta`. With
  * `strictParams: true` (mcp.strict_params = 'reject'), each inputSchema
  * additionally declares the `_meta`/`dry_run` passthrough keys and closes
  * the schema with `additionalProperties: false`, keeping client-side
@@ -154,6 +160,7 @@ export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: bool
         ...(strict ? { additionalProperties: false as const } : {}),
       },
       ...(annotations ? { annotations } : {}),
+      ...(LONG_REPLY_TOOLS.has(op.name) ? { _meta: { 'anthropic/maxResultSizeChars': LONG_REPLY_CHARS } } : {}),
     };
   });
 }
