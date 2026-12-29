@@ -539,6 +539,7 @@ test/facts-survive-serve-exit-13122.test.ts
 test/facts-table-note.test.ts
 test/facts-takes-own-text-13031.test.ts
 test/facts-unknown-event-date-10288.test.ts
+test/facts-word-arm-single-parse.test.ts
 test/facts/idf-veto-integration.test.ts
 test/federated-local-reads-12126.test.ts
 test/federation-exposure-private-9068.test.ts

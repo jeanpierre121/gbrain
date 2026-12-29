@@ -35,7 +35,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { addDays } from '../temporal-grammar.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
-import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
+import { factsFtsDocument, factsFtsVectors, getFtsLanguage, joinFactsFtsVectors } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilityCandidateSql, factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
@@ -373,14 +373,21 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const keyword = async (): Promise<Row[]> => {
     if (!searched.length) return [];
     const p = armParams(allSim ? simParams : []);
-    const doc = factsFtsDocument('f');
-    const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
+    const vectors = factsFtsVectors('f');
+    const every = `plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})`;
+    const any = `NULLIF(replace(${every}::text, ' & ', ' | '), '')::tsquery`;
     // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
+    // Thousands of facts can match: parse each text once and sort only ids and ranks. A slug head that is no searched
+    // word changes neither the match nor the rank, so it is not joined. Rows are fetched one by one in rank order: a
+    // plain join would let the planner check the policy on every fact first (#13172).
     return customPlan<Row>(engine,
       `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM (
-         SELECT f.*, ${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1}) AS arm_all, ts_rank_cd(${doc}, ${tsq}) AS arm_rank, COALESCE(f.valid_from, f.created_at) AS arm_at
-           FROM facts f WHERE ${own} AND ${doc} @@ ${tsq} ORDER BY arm_all DESC, arm_rank DESC, arm_at DESC, f.id DESC OFFSET 0) f
-        WHERE ${admitted} ORDER BY f.arm_all DESC, f.arm_rank DESC, f.arm_at DESC, f.id DESC LIMIT $${p.length + 2}`,
+         SELECT d.id, d.doc @@ ${every} AS arm_all, ts_rank_cd(d.doc, ${any}) AS arm_rank, d.arm_at FROM (
+           SELECT v.id, v.arm_at, CASE WHEN v.head @@ ${any} THEN ${joinFactsFtsVectors({ words: 'v.words', head: 'v.head' })} ELSE v.words END AS doc FROM (
+             SELECT f.id, COALESCE(f.valid_from, f.created_at) AS arm_at, ${vectors.words} AS words, ${vectors.head} AS head
+               FROM facts f WHERE ${own} AND ${factsFtsDocument('f')} @@ ${any} OFFSET 0) v OFFSET 0) d
+          ORDER BY arm_all DESC, arm_rank DESC, arm_at DESC, d.id DESC OFFSET 0) hit CROSS JOIN LATERAL (SELECT * FROM facts WHERE id = hit.id OFFSET 0) f
+        WHERE ${admitted} ORDER BY hit.arm_all DESC, hit.arm_rank DESC, hit.arm_at DESC, hit.id DESC LIMIT $${p.length + 2}`,
       [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
   };
   const nearest = async (): Promise<Row[]> => {
