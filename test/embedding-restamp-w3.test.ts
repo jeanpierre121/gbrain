@@ -348,4 +348,44 @@ for (const backend of backends) {
       expect(await signatureOf(engine, `source-a/budget-${i}`)).toBe(signature);
     }
   }, 60_000);
+
+  test(`[${backend}] a run passes stamped pages in few statements, checks at most 500 pages per statement, and passes pages it cannot repair once`, async () => {
+    const { engine, reset } = ctx(); await reset();
+    const { dims } = await activeDims(engine);
+    const signature = `${MODEL}:${dims}`;
+
+    // 2,500 stamped pages, 700 pages that need a stamp and hold no vector, then one page that only misses its stamp.
+    await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, embedding_signature)
+      SELECT 'default', 'source-a/bulk-' || lpad(n::text, 4, '0'), 'note', 'bulk ' || n, 'body', CASE WHEN n <= 2500 THEN $1 END
+        FROM generate_series(1, 3200) n ORDER BY n`, [signature]);
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug LIKE 'source-a/bulk-%'`);
+    await seedPage(engine, 'source-a/last', dims, { chunks: 1 });
+
+    const reads: Array<{ sql: string; params?: unknown[] }> = [];
+    const origExecuteRaw = engine.executeRaw;
+    (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = (function (this: BrainEngine, sql: string, params?: unknown[]) {
+      reads.push({ sql, params });
+      return origExecuteRaw.call(this, sql, params);
+    }) as typeof engine.executeRaw;
+    const windows = () => reads.filter(r => /WITH\s+page_window\b/i.test(r.sql)).length;
+    const checked = () => reads.filter(r => /GROUP\s+BY\s+cc\.page_id/i.test(r.sql)).map(r => (r.params![0] as number[]).length);
+    try {
+      expect(await restampCurrentSpaceSignatures(engine, signature)).toMatchObject({ pages: 1, chunks: 1, scanned: 3201, capped: false, cursor: 0 });
+      expect(await signatureOf(engine, 'source-a/last')).toBe(signature);
+      expect(windows()).toBe(2);
+      expect(checked()).toEqual([500, 201]);
+
+      reads.length = 0;
+      expect(await restampCurrentSpaceSignatures(engine, signature)).toMatchObject({ pages: 0, scanned: 3201, capped: false, cursor: 0 });
+      expect(windows()).toBe(2);
+      expect(checked()).toEqual([500, 200]);
+    } finally {
+      delete (engine as unknown as Record<string, unknown>).executeRaw;
+    }
+
+    await installFixtureChunks(engine, 'source-a/bulk-2501', [{ chunk_index: 0, chunk_text: 'body', chunk_source: 'compiled_truth',
+      embedding: new Float32Array(dims).fill(0.25), model: MODEL }]);
+    expect(await restampCurrentSpaceSignatures(engine, signature)).toMatchObject({ pages: 1, chunks: 1, capped: false, cursor: 0 });
+    expect(await signatureOf(engine, 'source-a/bulk-2501')).toBe(signature);
+  }, 60_000);
 }

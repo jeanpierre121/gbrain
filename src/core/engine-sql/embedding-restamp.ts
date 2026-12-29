@@ -18,6 +18,8 @@ export interface RestampWindowResult {
   scanned: number;
   /** Highest pages.id in this window, or null when the window was empty. */
   lastPageId: number | null;
+  /** No page is left past this window. */
+  atEnd: boolean;
   /** Eligible pages in this window whose every live chunk is in the current space, ordered by id. */
   candidates: RestampPageCandidate[];
 }
@@ -29,7 +31,8 @@ const CHUNK_GENERATION = trustedSql(chunkGenerationFilter('p', 'cc'));
  * One bounded keyset window for the free embedding signature restamp:
  *   1. Scans at most `limit` rows of `pages` in primary-key order past
  *      `afterPageId` (optionally capped at `maxPageId` during a wrap-around
- *      pass) and filters page-level eligibility without touching `content_chunks`.
+ *      pass), stops at the 500th eligible page, and returns only the eligible
+ *      pages and the window's last row, without touching `content_chunks`.
  *   2. Only when eligible pages exist in that window, runs a single grouped
  *      aggregate over `content_chunks WHERE cc.page_id = ANY($ids::int[])` to
  *      select pages whose every live chunk already holds a current-space vector.
@@ -64,51 +67,51 @@ export async function selectRestampWindow(
   }
 
   const windowSql = renderFragment(sqlFragment`WITH page_window AS MATERIALIZED (
-    SELECT p.id, p.source_id, p.slug, p.knowledge_revision::text AS revision, p.embedding_signature AS signature,
-           COALESCE((p.embedding_signature IS NULL OR p.embedding_signature <> ${opts.signature})
-             AND p.deleted_at IS NULL
-             AND p.text_projection_revision = p.knowledge_revision
-             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
-             AND NOT ${BUDGET_LIMITED}
-             AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived), false) AS eligible
-      FROM pages p
-     WHERE ${pageWindow}
-  ),
-  bounds AS (
-    SELECT count(*)::int AS scanned, max(id)::int AS last_id FROM page_window
+    SELECT w.* FROM (
+      SELECT r.*, row_number() OVER (ORDER BY r.id) AS position, lead(r.id) OVER (ORDER BY r.id) IS NULL AS last
+        FROM (
+          SELECT p.id, p.source_id, p.slug, p.knowledge_revision::text AS revision, p.embedding_signature AS signature,
+                 COALESCE((p.embedding_signature IS NULL OR p.embedding_signature <> ${opts.signature})
+                   AND p.deleted_at IS NULL
+                   AND p.text_projection_revision = p.knowledge_revision
+                   AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
+                   AND NOT ${BUDGET_LIMITED}
+                   AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived), false) AS eligible
+            FROM pages p
+           WHERE ${pageWindow}
+        ) r
+    ) w
+     WHERE w.eligible OR w.last
+     ORDER BY w.id LIMIT 500
   )
-  SELECT b.scanned, b.last_id, pw.id, pw.source_id, pw.slug, pw.revision, pw.signature
-    FROM bounds b
-    LEFT JOIN page_window pw ON pw.eligible
-   ORDER BY pw.id NULLS LAST`);
+  SELECT * FROM page_window ORDER BY id`);
 
   const windowRows = await engine.executeRaw<{
-    scanned: number | string;
-    last_id: number | string | null;
-    id: number | string | null;
-    source_id: string | null;
-    slug: string | null;
-    revision: string | null;
+    id: number | string;
+    source_id: string;
+    slug: string;
+    revision: string;
     signature: string | null;
+    eligible: boolean;
+    position: number | string | bigint;
+    last: boolean;
   }>(windowSql.text, windowSql.params);
 
-  const first = windowRows[0];
-  const scanned = Number(first?.scanned ?? 0);
-  const lastPageId = first?.last_id == null ? null : Number(first.last_id);
-  if (scanned === 0 || lastPageId === null) {
-    return { scanned: 0, lastPageId: null, candidates: [] };
-  }
+  const end = windowRows.at(-1);
+  if (!end) return { scanned: 0, lastPageId: null, atEnd: true, candidates: [] };
+  const scanned = Number(end.position);
+  const lastPageId = Number(end.id);
+  const atEnd = end.last && scanned < limit;
 
   const eligibleById = new Map<number, Omit<RestampPageCandidate, 'chunks'>>();
-  const eligibleIds: number[] = [];
   for (const row of windowRows) {
-    if (row.id == null || row.source_id == null || row.slug == null || row.revision == null) continue;
+    if (!row.eligible) continue;
     const id = Number(row.id);
-    eligibleIds.push(id);
     eligibleById.set(id, { id, source_id: row.source_id, slug: row.slug, revision: row.revision, signature: row.signature });
   }
+  const eligibleIds = [...eligibleById.keys()];
   if (eligibleIds.length === 0) {
-    return { scanned, lastPageId, candidates: [] };
+    return { scanned, lastPageId, atEnd, candidates: [] };
   }
 
   const chunkSql = renderFragment(sqlFragment`SELECT cc.page_id, count(*)::int AS chunks
@@ -128,5 +131,5 @@ export async function selectRestampWindow(
     if (page) candidates.push({ ...page, chunks: Number(row.chunks) });
   }
   candidates.sort((a, b) => a.id - b.id);
-  return { scanned, lastPageId, candidates };
+  return { scanned, lastPageId, atEnd, candidates };
 }
