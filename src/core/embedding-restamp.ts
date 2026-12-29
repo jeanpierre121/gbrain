@@ -17,10 +17,10 @@
  * a later run. It never touches content or vectors.
  *
  * Bounded: scans pages in keyset primary-key windows (`selectRestampWindow`,
- * up to EMBEDDING_RESTAMP_SCAN_WINDOW rows per statement, evaluating chunk
- * readiness with a single grouped `ANY($ids)` aggregate only on eligible page
- * IDs in the window) within per-run stamp, scan, and wall-clock budgets. The
- * scan cursor persists in `config` (`embed.restamp.cursor`) bound to the
+ * up to EMBEDDING_RESTAMP_SCAN_WINDOW rows and 500 eligible pages per
+ * statement, evaluating chunk readiness with a single grouped `ANY($ids)`
+ * aggregate only on those eligible page IDs) within per-run stamp, scan, and
+ * wall-clock budgets. The scan cursor persists in `config` (`embed.restamp.cursor`) bound to the
  * active signature and column, wraps to 0 past the end of `pages`, and resets
  * cleanly when the signature or active column changes. A run that throws counts
  * a failed attempt in the heal audit; after EMBEDDING_RESTAMP_FAILURE_BOUND
@@ -40,7 +40,7 @@ export const EMBEDDING_RESTAMP_ENABLED_KEY = 'embed.restamp.enabled';
 export const EMBEDDING_RESTAMP_CURSOR_KEY = 'embed.restamp.cursor';
 export const EMBEDDING_RESTAMP_CODE = 'embedding_restamp';
 export const EMBEDDING_RESTAMP_MAX_PAGES = 500;
-export const EMBEDDING_RESTAMP_SCAN_WINDOW = 500;
+export const EMBEDDING_RESTAMP_SCAN_WINDOW = 5_000;
 export const EMBEDDING_RESTAMP_MAX_SCAN_PAGES = 50_000;
 export const EMBEDDING_RESTAMP_TIME_BUDGET_MS = 15_000;
 export const EMBEDDING_RESTAMP_FAILURE_BOUND = 3;
@@ -220,7 +220,7 @@ export async function restampCurrentSpaceSignatures(engine: BrainEngine, signatu
         break;
       }
 
-      if (win.scanned < batchLimit) {
+      if (win.atEnd) {
         cursor = 0;
         hasStoredRow = await persistCursor(engine, signature, colName, 0, hasStoredRow);
         result.cursor = 0;
