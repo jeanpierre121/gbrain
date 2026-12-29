@@ -43,10 +43,11 @@ export const PAGE_EMBEDDING_LEASE_PREFIX = 'embed-page:';
 export const SWEEP_LINKS_LOCK_PREFIX = 'sweep-links:';
 
 /**
- * SQL predicate on `gbrain_cycle_locks.id` that leaves page embedding leases out. Activation's legacy-lock inspection,
+ * SQL predicate on `gbrain_cycle_locks.id` that leaves page embedding leases and sweep links locks out. Activation's legacy-lock inspection,
  * deactivation's lease blockers and shared-skill activation's quiescence check use it: a lease only dedupes provider
  * calls and guards vector installs, which ran unleased before it existed; its holders run inside a lock, job lease or
  * effect claim those checks already see, and an expired row (a crashed holder's) must not block them.
+ * A sweep's links pass also ran without a lock before, and a killed sweep leaves its row behind.
  */
 export const NOT_PAGE_EMBEDDING_LEASE = `id NOT LIKE '${PAGE_EMBEDDING_LEASE_PREFIX}%' AND id NOT LIKE '${SWEEP_LINKS_LOCK_PREFIX}%'`;
 
