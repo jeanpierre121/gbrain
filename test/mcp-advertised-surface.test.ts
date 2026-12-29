@@ -125,6 +125,13 @@ describe('stdio session', () => {
     });
   }, 120_000);
 
+  test('a connected client learns how long a reply of the reading tools may be', async () => {
+    await session(['--advertise', 'full'], async client => {
+      const sized = (await client.listTools()).tools.filter(t => t._meta).map(t => [t.name, t._meta]);
+      expect(Object.fromEntries(sized)).toEqual(Object.fromEntries(['get_page', 'query', 'recall', 'search', 'search_exact'].map(name => [name, { 'anthropic/maxResultSizeChars': 200_000 }])));
+    });
+  }, 120_000);
+
   test('search rows carry id when fetch is callable: callable full / advertised starter yes, a starter session only after request_tools widens it', async () => {
     const rowsOf = (res: unknown) => JSON.parse((res as { content: Array<{ text: string }> }).content[0].text) as Array<Record<string, unknown>>;
     const advertise = await gbrain(['config', 'set', 'mcp.advertised_surface', 'starter']);

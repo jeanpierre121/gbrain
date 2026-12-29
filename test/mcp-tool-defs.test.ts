@@ -78,6 +78,8 @@ function legacyInlineMap(ops: typeof operations) {
     // read/write hints from explicit `mutating` tags; an untagged op without
     // annotations keeps the exact pre-v1 shape (pinned explicitly below).
     ...(referenceAnnotations(op) ? { annotations: referenceAnnotations(op) } : {}),
+    // The reads whose replies can pass what Claude Code shows of a tool that declares no size.
+    ...(['get_page', 'query', 'recall', 'search', 'search_exact'].includes(op.name) ? { _meta: { 'anthropic/maxResultSizeChars': 200_000 } } : {}),
   }));
 }
 function referenceAnnotations(op: (typeof operations)[number]) {

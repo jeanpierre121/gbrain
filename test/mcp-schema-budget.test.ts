@@ -68,9 +68,9 @@ const SERVED_STARTER_MAX_CHARS = 19_905; // GBRA-2098: +until on recall (prev 19
 const SERVED_STARTER_MIN_HEADROOM = 200;
 const SERVED_STARTER_MAX_TOKENS = 4_500; // GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 4,400 after GST-4984 B2)
 /** The whole tools/list JSON, annotations included. */
-const SERVED_STARTER_MAX_JSON_CHARS = 21_845; // GBRA-2098: +until on recall (prev 21,760); GBRA-2134: +content_origin on remember (prev 21,700); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,300 after GST-4984 B2)
+const SERVED_STARTER_MAX_JSON_CHARS = 22_037; // the `_meta` reply size of get_page, query, recall and search, 48 each (prev 21,845); GBRA-2098: +until on recall (prev 21,760); GBRA-2134: +content_origin on remember (prev 21,700); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,300 after GST-4984 B2)
 /** GBRA-156: the UTF-8 bytes of the served starter tools/list result (`{"tools":[...]}`, annotations included) that harnesses re-fetch every turn. */
-const SERVED_STARTER_MAX_RESULT_BYTES = 21_900; // GBRA-2098: +until on recall (prev 21,820); GBRA-2134: +content_origin on remember (prev 21,800); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,400 after GST-4984 B2)
+const SERVED_STARTER_MAX_RESULT_BYTES = 22_092; // the same 192 (prev 21,900); GBRA-2098: +until on recall (prev 21,820); GBRA-2134: +content_origin on remember (prev 21,800); GST-5395 (ossgb-1206 A1): +get_page section & compact edit_page section (prev 21,400 after GST-4984 B2)
 /** 4,042 at the cost wave + 586 for the operator contract's error protocol, notice prefix and memory loop (F1); no schema guidance moved here. */
 const INSTRUCTIONS_MAX_CHARS = 5_469; // GST-6435 (GBEV-267 P0): +142 for Clause 5 simple-lookup stop rule (prev 5_327); GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
 const DESCRIPTION_HARD_CAP = 1_200;
@@ -127,13 +127,15 @@ const PARAM_DESCRIPTION_CAPS: Readonly<Record<string, number>> = { 'remember.con
  * remember 1080 -> 1495 (GBRA-2134): content_origin joins the small lists. Without it an agent on a default install cannot say
  * that a pasted page is tool_output, so its claim was saved like the agent's own note. +96 cl100k tokens on each list; measured at 1,494.
  * recall 840 -> 925 (GBRA-2098): until joins the small lists, so a question about a period can put that period's pages first; measured at 922.
+ * get_page 810 -> 858, query 1700 -> 1748, recall 925 -> 973, search 1420 -> 1468: `_meta` tells the client how large a reply of the tool may be, so the
+ * client shows it whole. It is not part of what a model receives (modelVisible below), so no model-visible ceiling moved.
  */
 const TOOL_BUDGETS: Record<string, number> = {
   add_timeline_entry: 730, cancel_job: 270, cancel_write_request: 350, capture: 710, context_pack: 500,
   correct: 750, delta: 580, edit_page: 1500, entity: 550, entity_timeline: 610, find_anomalies: 400, find_conflicts: 490, forget: 530, get_agent_job: 270,
-  get_backlinks: 710, get_ingest_log: 280, get_page: 810, get_recent_salience: 450, get_write_request: 360,
+  get_backlinks: 710, get_ingest_log: 280, get_page: 858, get_recent_salience: 450, get_write_request: 360,
   library_cite: 430, library_list: 280, list_link_sources: 220, list_pages: 850, list_write_requests: 370, put_page: 1090,
-  memory_conversation_mode: 470, mute_notice: 420, query: 1700, recall: 925, remember: 1495, request_tools: 530, resolve_slugs: 410, search: 1420,
+  memory_conversation_mode: 470, mute_notice: 420, query: 1748, recall: 973, remember: 1495, request_tools: 530, resolve_slugs: 410, search: 1468,
   submit_agent: 420, synthesize: 510, traverse_graph: 600, whoami: 230,
 };
 
@@ -187,7 +189,7 @@ async function served(publishSkills: boolean): Promise<Operation[]> {
 }
 
 const SERVED_CORE_MAX_MODEL_CHARS = 16_885; // GBRA-2098: +until on recall (prev 16,800); GBRA-2134: +content_origin on remember (prev 16,500)
-const SERVED_CORE_MAX_JSON_CHARS = 18_455; // GBRA-2098: +until on recall (prev 18,370); GBRA-2134: +content_origin on remember (prev 18,000)
+const SERVED_CORE_MAX_JSON_CHARS = 18_647; // the same 192 (prev 18,455); GBRA-2098: +until on recall (prev 18,370); GBRA-2134: +content_origin on remember (prev 18,000)
 const SERVED_CORE_MAX_TOKENS = 5_000;
 
 describe('served core tool list (<5K token profile for non-reloading hosts)', () => {
@@ -243,6 +245,14 @@ describe('served starter tool list (Cat 40 configuration)', () => {
       const bytes = Buffer.byteLength(JSON.stringify({ tools: buildToolDefs(await served(publishSkills)) }));
       expect(bytes, `publish_skills=${publishSkills}`).toBeLessThanOrEqual(SERVED_STARTER_MAX_RESULT_BYTES);
     }
+  });
+
+  test('the declared reply size costs 48 characters on each of four tools and never reaches the model', async () => {
+    const ops = await served(true);
+    const declared = buildToolDefs(ops).filter(d => d._meta);
+    expect(declared.map(d => d.name).sort()).toEqual(['get_page', 'query', 'recall', 'search']);
+    for (const { _meta } of declared) expect(`,"_meta":${JSON.stringify(_meta)}`.length).toBe(48);
+    expect(JSON.stringify(modelVisible(ops))).not.toMatch(/"_meta"|maxResultSizeChars/);
   });
 
   test('cl100k token ceiling', async () => {
