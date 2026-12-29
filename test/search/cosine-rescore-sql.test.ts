@@ -7,6 +7,8 @@
  * all-missing set comes back untouched, halfvec reads as its exact float4
  * values, the image space keeps the JavaScript path, and rows near the 0.8
  * evidence floor agree within tolerance. Measured differences are printed.
+ * Under a reused generic plan the question is parsed once per statement, not
+ * per row, and the values stay those of the plain cosine expression.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -14,6 +16,7 @@ import type { SearchResult } from '../../src/core/types.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { serializeMarkdown } from '../../src/core/markdown.ts';
+import { cosineByChunkIdsStatement } from '../../src/core/engine-sql/chunks.ts';
 import { cosineReScore, cosineSimilarity, startCosineReScore } from '../../src/core/search/cosine-rescore.ts';
 import { _resetWarnOnceForTests } from '../../src/core/utils.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -38,6 +41,15 @@ function vectors(dims: number) {
 }
 
 const literal = (v: Float32Array) => `[${Array.from(v).join(',')}]`;
+interface PlanNode { 'Subplan Name'?: string; 'Node Type': string; Plans?: PlanNode[]; [key: string]: unknown }
+
+/** The plan nodes that evaluate a text to vector cast on a bound value. */
+function nodesParsingAVector(node: PlanNode): string[] {
+  const { Plans: children = [], ...own } = node;
+  const parses = /\$\d+\)?(::text\))?::(half)?vec(tor)?\b/.test(JSON.stringify(own));
+  return [...(parses ? [node['Subplan Name'] ?? node['Node Type']] : []), ...children.flatMap(nodesParsingAVector)];
+}
+
 const failingSql = (engine: BrainEngine, error: Error = Object.assign(new Error('forced'), { code: 'XX000' })): BrainEngine =>
   Object.assign(Object.create(engine), { cosinesByChunkIds: async () => { throw error; } }) as BrainEngine;
 
@@ -144,6 +156,30 @@ for (const kind of testBackends()) {
     test('a halfvec column reads its exact float4 values', async () => {
       await both(rows(['notes/random-a', 'notes/random-b', 'notes/near-floor', 'notes/zero', 'notes/missing']), v.query, 'embedding_half');
     });
+
+    for (const column of ['embedding', 'embedding_half']) {
+      test(`a reused generic plan parses the question once, outside the per-row part (${column})`, async () => {
+        const chunkIds = SLUGS.map(slug => ids[slug]!);
+        const { text, params } = cosineByChunkIdsStatement(chunkIds, column, v.query);
+        expect(params.filter(p => p === literal(v.query))).toHaveLength(1);
+        const args = params.map(p => Array.isArray(p) ? `'{${p.join(',')}}'` : `'${p}'`).join(', ');
+        const { plan, rows } = await engine.transaction(async tx => {
+          await tx.executeRaw(`SET LOCAL plan_cache_mode = force_generic_plan`);
+          await tx.executeRaw(`PREPARE rescore_plan AS ${text}`);
+          const [explained] = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(`EXPLAIN (VERBOSE, FORMAT JSON) EXECUTE rescore_plan(${args})`);
+          const rows = await tx.executeRaw<{ id: number; cosine: number }>(`EXECUTE rescore_plan(${args})`);
+          await tx.executeRaw(`DEALLOCATE rescore_plan`);
+          return { plan: explained!['QUERY PLAN'][0]!.Plan, rows };
+        });
+        expect(nodesParsingAVector(plan)).toEqual(['CTE q']);
+
+        const expected = await engine.executeRaw<{ id: number; cosine: number }>(`SELECT cc.id, 1 - (cc.${column}::vector <=> '${literal(v.query)}'::vector) AS cosine
+          FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.${column} IS NOT NULL AND p.deleted_at IS NULL AND vector_norm(cc.${column}::vector) > 0`);
+        const byId = (all: Array<{ id: number; cosine: number }>) => new Map(all.map(r => [Number(r.id), Number(r.cosine)] as const).sort((a, b) => a[0] - b[0]));
+        expect(expected.length).toBeGreaterThan(2);
+        expect(byId(rows)).toEqual(byId([...expected, { id: ids['notes/zero']!, cosine: 0 }]));
+      });
+    }
 
     test('the image space keeps the JavaScript path beside SQL text rows', async () => {
       const { sql } = await both(rows(['notes/random-a', 'notes/image'], { 'notes/image': 'image' }), v.query, 'embedding', { queryEmbedding: imageVector, column: 'embedding_image' });
