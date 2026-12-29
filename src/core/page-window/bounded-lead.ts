@@ -25,6 +25,7 @@ import type { Page } from '../types.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { safeSplitIndex } from '../text-safe.ts';
 import { BOUNDED_PREFIX_BYTES, boundedProjectedPrefix } from './document.ts';
 import { isDerivationPrivate, isPrivatePage } from '../search/private-visibility.ts';
@@ -51,6 +52,9 @@ export function boundedRawPrefix(body: string | null | undefined, maxBytes: numb
   }
   return prefix;
 }
+
+/** A prompt shows fewer pages than this; a longer list leaves database connections to other callers. */
+const OVERLAYS_AT_ONCE = 5;
 
 /** Whether a raw prefix must be re-read with the withdrawal overlay before it is shown. */
 export function prefixNeedsOverlay(prefix: string | null | undefined): boolean {
@@ -79,24 +83,22 @@ export async function overlaidBoundedRows<T extends { slug: string; source_id: s
   try {
     for (let rest = pending; rest.length > 0;) {
       const batch = await engine.readPageSnapshotsBatch(rest);
-      for (const [key, snapshot] of batch.snapshots) {
+      const leadOf = async (key: string, snapshot: PageSnapshot): Promise<string | undefined> => {
         if (opts?.excludePrivate) {
-          if (isPrivatePage(snapshot.page) || isDerivationPrivate(snapshot.page) || hasReaders(snapshot.page.frontmatter)) {
-            continue;
-          }
-          // Overlay only the already-authorized t0 lead prefix (never copy an unchecked t1 snapshot body).
-          try {
-            overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key)!, '', snapshot.withdrawals,
-              { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
-          } catch { /* left out of `overlaid`, so this lead is blank */ }
-          continue;
-        }
-        if (!isSegmentedPage(snapshot.page)) { overlaid.set(key, boundedRawPrefix(snapshot.page.compiled_truth)); continue; }
+          if (isPrivatePage(snapshot.page) || isDerivationPrivate(snapshot.page) || hasReaders(snapshot.page.frontmatter)) return undefined;
+        } else if (!isSegmentedPage(snapshot.page)) return boundedRawPrefix(snapshot.page.compiled_truth);
+        // Overlay only the lead prefix already read (under excludePrivate the authorized t0 text, never an unchecked t1 snapshot body).
         // A failed overlay blanks only this page's lead (fail closed), never the other leads read with it.
         try {
-          overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key)!, '', snapshot.withdrawals,
-            { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
-        } catch { /* left out of `overlaid`, so this lead is blank */ }
+          return boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key)!, '', snapshot.withdrawals,
+            { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth);
+        } catch { return undefined; }
+      };
+      const read = [...batch.snapshots];
+      for (let at = 0; at < read.length; at += OVERLAYS_AT_ONCE) {
+        for (const [key, lead] of await Promise.all(read.slice(at, at + OVERLAYS_AT_ONCE).map(async ([key, snapshot]) => [key, await leadOf(key, snapshot)] as const))) {
+          if (lead !== undefined) overlaid.set(key, lead);
+        }
       }
       rest = rest.slice(Math.max(1, batch.covered));
     }

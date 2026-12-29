@@ -14,12 +14,14 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Server } from 'node:http';
 import express from 'express';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
-import { withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { withLiveConfigReads, withRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
+import { createReadOnlyEngine, ReadOnlyEngineViolationError } from '../src/core/read-only-engine.ts';
 
 let engine: PGLiteEngine;
 let server: Server;
@@ -77,9 +79,12 @@ afterAll(async () => {
 });
 
 describe('a remote search reads the config table once', () => {
-  test('stdio/HTTP dispatch', async () => {
+  test.each([
+    ['the engine', () => engine],
+    ['a read-only view of it', () => createReadOnlyEngine(engine, 'test')],
+  ] as const)('stdio/HTTP dispatch on %s', async (_name, served) => {
     const reads = await countConfigStatements(async () => {
-      const r = await dispatchToolCall(engine, 'search', { query: 'widget renewal', limit: 5 }, { remote: true, transport: 'http', sourceId: 'default' });
+      const r = await dispatchToolCall(served(), 'search', { query: 'widget renewal', limit: 5 }, { remote: true, transport: 'http', sourceId: 'default' });
       expect(r.isError).toBeFalsy();
       expect((JSON.parse(r.content[0].text!) as unknown[]).length).toBeGreaterThan(0);
     });
@@ -175,6 +180,81 @@ describe('the snapshot is scoped to its request', () => {
       expect(await failing.getConfig('test.request_snapshot')).toBe('changed');
     }));
     expect(reads.filter(sql => sql.startsWith('SELECT value FROM config WHERE key'))).toHaveLength(2);
+    await engine.unsetConfig('test.request_snapshot');
+  });
+});
+
+describe('a read-only view shares the snapshot of the engine it wraps', () => {
+  const setRaw = (value: string) => engine.executeRaw(`UPDATE config SET value = $1 WHERE key = 'test.request_snapshot'`, [value]);
+  const read = (from: BrainEngine) => from.getConfig('test.request_snapshot');
+
+  test('whichever of the two opens it, both answer from one read, and the next request sees a changed setting', async () => {
+    await engine.setConfig('test.request_snapshot', 'one');
+    const view = createReadOnlyEngine(engine, 'test');
+    for (const opener of [engine, view]) {
+      await setRaw('one');
+      const reads = await countConfigStatements(() => withRequestConfigSnapshot(opener, async () => {
+        expect(await read(view)).toBe('one');
+        await setRaw('two');
+        expect(await read(view)).toBe('one');
+        expect(await read(engine)).toBe('one');
+        expect(await read(createReadOnlyEngine(engine, 'another view', { allowAuditLog: true }))).toBe('one');
+        expect((await view.getAllConfig!())['test.request_snapshot']).toBe('one');
+      }));
+      expect(reads.filter(sql => sql.startsWith('SELECT'))).toHaveLength(1);
+      await withRequestConfigSnapshot(opener, async () => { expect(await read(view)).toBe('two'); });
+      expect(await read(view)).toBe('two');
+    }
+    await engine.unsetConfig('test.request_snapshot');
+  });
+
+  test('a view sees a write the engine makes in the same request, and what a live read or a write op reads', async () => {
+    await engine.setConfig('test.request_snapshot', 'one');
+    const view = createReadOnlyEngine(engine, 'test');
+    await withRequestConfigSnapshot(view, async () => {
+      expect(await read(view)).toBe('one');
+      await engine.setConfig('test.request_snapshot', 'two');
+      expect(await read(view)).toBe('two');
+      await setRaw('three');
+      expect(await withLiveConfigReads(() => read(view))).toBe('three');
+      expect(await read(view)).toBe('two');
+      expect(await withoutRequestConfigSnapshot(() => read(view))).toBe('three');
+      expect(await read(view)).toBe('three');
+    });
+    await engine.unsetConfig('test.request_snapshot');
+  });
+
+  test('a view still refuses every config write inside a request, and nothing changes', async () => {
+    await engine.setConfig('test.request_snapshot', 'kept');
+    const view = createReadOnlyEngine(engine, 'test');
+    await withRequestConfigSnapshot(view, async () => {
+      expect(await read(view)).toBe('kept');
+      const writes: Array<() => Promise<unknown>> = [
+        () => view.setConfig('test.request_snapshot', 'changed'),
+        () => view.unsetConfig('test.request_snapshot'),
+        () => view.executeRaw(`UPDATE config SET value = 'changed' WHERE key = 'test.request_snapshot'`),
+        () => view.transaction(tx => tx.setConfig('test.request_snapshot', 'changed')),
+      ];
+      for (const write of writes) {
+        expect(await Promise.resolve().then(write).catch(e => e)).toBeInstanceOf(ReadOnlyEngineViolationError);
+      }
+      expect(await read(view)).toBe('kept');
+    });
+    expect(await read(engine)).toBe('kept');
+    await engine.unsetConfig('test.request_snapshot');
+  });
+
+  test('the view of a transaction and the view of another engine object read live', async () => {
+    await engine.setConfig('test.request_snapshot', 'one');
+    const view = createReadOnlyEngine(engine, 'test');
+    const other = createReadOnlyEngine(Object.create(engine) as PGLiteEngine, 'test');
+    await withRequestConfigSnapshot(view, async () => {
+      expect(await read(view)).toBe('one');
+      await setRaw('two');
+      expect(await read(other)).toBe('two');
+      expect(await view.transaction(tx => read(tx))).toBe('two');
+      expect(await read(view)).toBe('one');
+    });
     await engine.unsetConfig('test.request_snapshot');
   });
 });

@@ -21,6 +21,7 @@
  * picked up by the next command exactly as before.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { getDirectReadOnlyRecord } from './read-only-state.ts';
 
 /**
  * Conversation archive ledger rows (`transcripts.archive.ledger.<source>.<harness>.<hash>.<day>`)
@@ -99,7 +100,8 @@ export async function snapshotConfigReader(
  * `withRequestConfigSnapshot(engine, fn)` runs `fn` with one snapshot of that
  * engine's config table: the first read inside it takes the whole table in
  * one statement, and every later `getConfig` / `getAllConfig` on the same
- * engine object answers from it. The snapshot lives exactly as long as `fn`:
+ * engine object, or on a read-only view of it, answers from it.
+ * The snapshot lives exactly as long as `fn`:
  * reads after it settles (background work it started included) and reads on
  * any other engine object (a transaction's, another brain's) go to the
  * database as before. `setConfig` / `unsetConfig` on the engine update the
@@ -121,10 +123,15 @@ interface RequestSnapshot {
 
 const requestSnapshot = new AsyncLocalStorage<{ held: RequestSnapshot; live: boolean }>();
 
+/** A read-only view runs its config reads on the engine it wraps, so the snapshot holds that engine for both. */
+function snapshotEngine(engine: object): object {
+  return getDirectReadOnlyRecord(engine)?.raw ?? engine;
+}
+
 /** The open snapshot for `engine` in this async context, if any. */
 function activeSnapshot(engine: object): RequestSnapshot | undefined {
   const store = requestSnapshot.getStore();
-  return store && !store.live && store.held.open && store.held.engine === engine ? store.held : undefined;
+  return store && !store.live && store.held.open && store.held.engine === snapshotEngine(engine) ? store.held : undefined;
 }
 
 /**
@@ -153,7 +160,7 @@ export interface RequestConfigSnapshot { run<T>(fn: () => Promise<T>): Promise<T
 export function openRequestConfigSnapshot(engine: BulkConfigReader, seed?: Record<string, string>): RequestConfigSnapshot {
   const seeded = seed ? new Map(Object.entries(seed).filter(([k]) => !isBulkConfigExcludedKey(k))) : undefined;
   const held: RequestSnapshot = {
-    engine,
+    engine: snapshotEngine(engine),
     open: true,
     rows: seeded ? Promise.resolve(seeded) : null,
     resolvedRows: seeded,

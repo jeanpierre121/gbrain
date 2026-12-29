@@ -350,6 +350,12 @@ async function resolveInScope(
       resolved.push({ slug, source_id: src, arm, matchedNorm });
     }
   };
+  // Arm 2's read needs nothing from the aliases, so it starts beside them; arm 2 takes its result or its failure below.
+  const useSurnameArm = surnamePatterns.length > 0;
+  const namesRead = Promise.allSettled([(async () => engine.readReflexPages(scope, {
+    kind: 'names', titlesLc, exactSlugs, slugSuffixes,
+    ...(useSurnameArm ? { surnamePatterns } : {}),
+  }))()]);
   // Arm 1 — alias-first. Unambiguous single-slug hits only, per source (no
   // engine-interface change for federation). Guarded: pre-v110 brains throw
   // "relation page_aliases does not exist" — swallow and continue.
@@ -434,16 +440,14 @@ async function resolveInScope(
   // Example" slugifies to alice-example, but the real page is people/alice-example,
   // so a plain slug = ANY() misses. Match lower(title) exactly or the slug suffix.
   let rows: PageRow[] = [];
-  const useSurnameArm = surnamePatterns.length > 0;
   try {
     // The surname predicate rides the SAME query when armed: person pages
     // whose lower(title) ends with " <token>". Patterns are pre-escaped for
     // LIKE (backslash default escape); type='person' kills the company-tail
     // class ("Labs", "Systems" as pseudo-surnames).
-    rows = await engine.readReflexPages(scope, {
-      kind: 'names', titlesLc, exactSlugs, slugSuffixes,
-      ...(useSurnameArm ? { surnamePatterns } : {}),
-    });
+    const [names] = await namesRead;
+    if (names.status === 'rejected') throw names.reason;
+    rows = names.value;
   } catch (err) {
     rethrowCapabilityRefusal(err);
     opts.onDegraded?.('reflex_names', err);

@@ -430,6 +430,7 @@ export async function assembleTurnContext(
   const startedAt = Date.now();
   const bmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
   bmFlagPromise?.catch(() => {});
+  const strictWorld = strictWorldReader(engine);
   // #5575 (CEO-20, DX-10): one proactive policy for every arm of this turn.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'hook.user_prompt').catch(() => ({ suppressFlagged: true }));
   // Pages withheld by both the pointer and the volunteer arm count once.
@@ -447,7 +448,6 @@ export async function assembleTurnContext(
   // [G11], and serializing an independent DB read wastes it. Each arm keeps
   // its own try/catch degradation (an error empties that arm, never the block).
 
-  const strictWorld = strictWorldReader(engine);
   // Arm A: reflex pointers → volunteered pages (one shared resolve pass, #10681/#12266).
   const pointersVolunteerArm = (async (): Promise<{
     pointers: ReflexPointer[];

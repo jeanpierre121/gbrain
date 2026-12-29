@@ -245,6 +245,44 @@ var init_config_db_merge = __esm(() => {
   nowFn = Date.now;
 });
 
+// src/core/read-only-state.ts
+function getDirectReadOnlyRecord(engine) {
+  if (typeof engine !== "object" || engine === null)
+    return;
+  const slot = READ_ONLY_STATE.get(engine);
+  return slot?.kind === "record" ? slot.record : undefined;
+}
+function resolveReadOnlyRecord(engine) {
+  let cur = engine;
+  for (let i = 0;i < 12; i++) {
+    if (typeof cur !== "object" || cur === null)
+      return;
+    const slot = READ_ONLY_STATE.get(cur);
+    if (!slot)
+      return;
+    if (slot.kind === "record")
+      return slot.record;
+    if (slot.kind === "alias") {
+      if (slot.target === cur)
+        return;
+      cur = slot.target;
+      continue;
+    }
+    const live = slot.getLive();
+    if (!live || live === cur)
+      return;
+    cur = live;
+  }
+  return;
+}
+function isReadOnlyEngine(engine) {
+  return resolveReadOnlyRecord(engine) !== undefined;
+}
+var READ_ONLY_STATE;
+var init_read_only_state = __esm(() => {
+  READ_ONLY_STATE = new WeakMap;
+});
+
 // src/core/config-snapshot.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 async function loadConfigSnapshot(engine) {
@@ -256,9 +294,12 @@ async function loadConfigSnapshot(engine) {
     return null;
   }
 }
+function snapshotEngine(engine) {
+  return getDirectReadOnlyRecord(engine)?.raw ?? engine;
+}
 function activeSnapshot(engine) {
   const store = requestSnapshot.getStore();
-  return store && !store.live && store.held.open && store.held.engine === engine ? store.held : undefined;
+  return store && !store.live && store.held.open && store.held.engine === snapshotEngine(engine) ? store.held : undefined;
 }
 function snapshotRows(engine, held) {
   held.rows ??= requestSnapshot.run({ held, live: true }, () => loadConfigSnapshot(engine)).then((rows) => {
@@ -286,6 +327,7 @@ function requestSnapshotRead(engine, key, load) {
 }
 var BULK_CONFIG_EXCLUDED_PREFIX = "transcripts.archive.ledger.", BULK_CONFIG_EXCLUDED_WHERE, requestSnapshot, startupRows, reservedWriteScope;
 var init_config_snapshot = __esm(() => {
+  init_read_only_state();
   BULK_CONFIG_EXCLUDED_WHERE = `key NOT LIKE '${BULK_CONFIG_EXCLUDED_PREFIX}%'`;
   requestSnapshot = new AsyncLocalStorage;
   startupRows = new WeakMap;
@@ -997,38 +1039,6 @@ var init_read_deadline = __esm(() => {
       this.name = "ReadDeadlineError";
     }
   };
-});
-
-// src/core/read-only-state.ts
-function resolveReadOnlyRecord(engine) {
-  let cur = engine;
-  for (let i = 0;i < 12; i++) {
-    if (typeof cur !== "object" || cur === null)
-      return;
-    const slot = READ_ONLY_STATE.get(cur);
-    if (!slot)
-      return;
-    if (slot.kind === "record")
-      return slot.record;
-    if (slot.kind === "alias") {
-      if (slot.target === cur)
-        return;
-      cur = slot.target;
-      continue;
-    }
-    const live = slot.getLive();
-    if (!live || live === cur)
-      return;
-    cur = live;
-  }
-  return;
-}
-function isReadOnlyEngine(engine) {
-  return resolveReadOnlyRecord(engine) !== undefined;
-}
-var READ_ONLY_STATE;
-var init_read_only_state = __esm(() => {
-  READ_ONLY_STATE = new WeakMap;
 });
 
 // src/core/engine-sql/doctor-reads.ts
@@ -15249,23 +15259,24 @@ async function overlaidBoundedRows(engine, rows, opts) {
   try {
     for (let rest = pending;rest.length > 0; ) {
       const batch = await engine.readPageSnapshotsBatch(rest);
-      for (const [key, snapshot] of batch.snapshots) {
+      const leadOf = async (key, snapshot) => {
         if (opts?.excludePrivate) {
-          if (isPrivatePage(snapshot.page) || isDerivationPrivate(snapshot.page) || hasReaders(snapshot.page.frontmatter)) {
-            continue;
-          }
-          try {
-            overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key), "", snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
-          } catch {}
-          continue;
-        }
-        if (!isSegmentedPage(snapshot.page)) {
-          overlaid.set(key, boundedRawPrefix(snapshot.page.compiled_truth));
-          continue;
-        }
+          if (isPrivatePage(snapshot.page) || isDerivationPrivate(snapshot.page) || hasReaders(snapshot.page.frontmatter))
+            return;
+        } else if (!isSegmentedPage(snapshot.page))
+          return boundedRawPrefix(snapshot.page.compiled_truth);
         try {
-          overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key), "", snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
-        } catch {}
+          return boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key), "", snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth);
+        } catch {
+          return;
+        }
+      };
+      const read = [...batch.snapshots];
+      for (let at = 0;at < read.length; at += OVERLAYS_AT_ONCE) {
+        for (const [key, lead] of await Promise.all(read.slice(at, at + OVERLAYS_AT_ONCE).map(async ([key, snapshot]) => [key, await leadOf(key, snapshot)]))) {
+          if (lead !== undefined)
+            overlaid.set(key, lead);
+        }
       }
       rest = rest.slice(Math.max(1, batch.covered));
     }
@@ -15274,6 +15285,7 @@ async function overlaidBoundedRows(engine, rows, opts) {
   }
   return bounded.map((row) => prefixNeedsOverlay(row.compiled_truth) ? { ...row, compiled_truth: overlaid.get(pageSnapshotKey(row.source_id, row.slug)) ?? "" } : row);
 }
+var OVERLAYS_AT_ONCE = 5;
 var init_bounded_lead = __esm(() => {
   init_page_shape();
   init_page_snapshot_batch();
@@ -15398,6 +15410,14 @@ async function resolveInScope(engine, sourceId, candidates, opts) {
       resolved.push({ slug, source_id: src, arm, matchedNorm });
     }
   };
+  const useSurnameArm = surnamePatterns.length > 0;
+  const namesRead = Promise.allSettled([(async () => engine.readReflexPages(scope, {
+    kind: "names",
+    titlesLc,
+    exactSlugs,
+    slugSuffixes,
+    ...useSurnameArm ? { surnamePatterns } : {}
+  }))()]);
   const aliasResults = await Promise.allSettled(sourceIds.map((src) => engine.resolveAliases(aliasNorms, { sourceId: src })));
   for (const r of aliasResults)
     if (r.status === "rejected")
@@ -15456,15 +15476,11 @@ async function resolveInScope(engine, sourceId, candidates, opts) {
     }
   }
   let rows = [];
-  const useSurnameArm = surnamePatterns.length > 0;
   try {
-    rows = await engine.readReflexPages(scope, {
-      kind: "names",
-      titlesLc,
-      exactSlugs,
-      slugSuffixes,
-      ...useSurnameArm ? { surnamePatterns } : {}
-    });
+    const [names] = await namesRead;
+    if (names.status === "rejected")
+      throw names.reason;
+    rows = names.value;
   } catch (err) {
     rethrowCapabilityRefusal(err);
     opts.onDegraded?.("reflex_names", err);

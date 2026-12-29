@@ -25,6 +25,7 @@ import {
   requestTurnContext,
   resolveViaIpc,
 } from '../src/core/context/resolve-ipc.ts';
+import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import {
   appendCheckpointManifest,
@@ -193,7 +194,10 @@ describe('#12266/#10681: fact list SQL omits embedding column', () => {
 });
 
 describe('#12266: resolve-ipc-binding config snapshot, write-through, and parallel pressure gate', () => {
-  test('resolve, turn_context, context_pack, and coreOnly each execute exactly 1 bulk config query and 0 per-key DB reads, with post-close live reads', async () => {
+  test.each([
+    ['a read-write serve', () => engine],
+    ['a read-only serve', () => createReadOnlyEngine(engine, 'connect:read_only')],
+  ] as const)('%s: resolve, turn_context, context_pack, and coreOnly each execute exactly 1 bulk config query and 0 per-key DB reads, with post-close live reads', async (_name, served) => {
     const tmp = mkdtempSync(join(tmpdir(), 'gb-snap-ipc-'));
     const db = (engine as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<unknown> } }).db;
     const origQuery = db.query.bind(db);
@@ -218,7 +222,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
 
       await withEnv({ GBRAIN_HOME: tmp, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
         const secret = ensureIpcSecretForConfig(cfg)!;
-        const binding = await bindResolveIpcForServe(engine, 'default', undefined, { lean: true });
+        const binding = await bindResolveIpcForServe(served(), 'default', undefined, { lean: true });
         try {
           expect(binding.socketPath).not.toBeNull();
 
