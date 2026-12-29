@@ -246,6 +246,26 @@ export interface BoundedMemoryResponseV1 {
   receipt_hook?: BoundedMemoryReceiptHook;
 }
 
+export interface ConstantSilentWireEnvelope {
+  schema_version: typeof BOUNDED_MEMORY_SCHEMA_VERSION;
+  outcome: 'silent';
+  items: readonly [];
+  evaluation_fingerprint: 'opaque';
+  silence_reason: null;
+  freshness_as_of: null;
+}
+
+const FROZEN_EMPTY_ITEMS: readonly [] = Object.freeze([]);
+
+export const CONSTANT_SILENT_WIRE_ENVELOPE: Readonly<ConstantSilentWireEnvelope> = Object.freeze<ConstantSilentWireEnvelope>({
+  schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+  outcome: 'silent',
+  items: FROZEN_EMPTY_ITEMS,
+  evaluation_fingerprint: 'opaque',
+  silence_reason: null,
+  freshness_as_of: null,
+});
+
 export interface PreActionCheckInput {
   surface: BoundedMemorySurface;
   source_id: string;

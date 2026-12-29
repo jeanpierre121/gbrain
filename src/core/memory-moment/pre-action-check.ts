@@ -25,7 +25,8 @@ import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
-import { readMemoryMomentEnvRaw } from './contract-envelope.ts';
+import { readMemoryMomentEnvRaw, type ConstantSilentWireEnvelope } from './contract-envelope.ts';
+export { CONSTANT_SILENT_WIRE_ENVELOPE, type ConstantSilentWireEnvelope } from './contract-envelope.ts';
 import {
   normalizeScopeIdentifier,
   resolveCurrentRules,
@@ -295,26 +296,6 @@ export type InternalSilenceReason =
   | BoundedMemorySilenceReason
   | 'rule_removed_or_revoked'
   | 'unauthorized';
-
-export interface ConstantSilentWireEnvelope {
-  schema_version: typeof BOUNDED_MEMORY_SCHEMA_VERSION;
-  outcome: 'silent';
-  items: readonly [];
-  evaluation_fingerprint: 'opaque';
-  silence_reason: null;
-  freshness_as_of: null;
-}
-
-const FROZEN_EMPTY_ITEMS: readonly [] = Object.freeze([]);
-
-export const CONSTANT_SILENT_WIRE_ENVELOPE: Readonly<ConstantSilentWireEnvelope> = Object.freeze<ConstantSilentWireEnvelope>({
-  schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
-  outcome: 'silent',
-  items: FROZEN_EMPTY_ITEMS,
-  evaluation_fingerprint: 'opaque',
-  silence_reason: null,
-  freshness_as_of: null,
-});
 
 export interface PreActionAdapterResponse extends BoundedMemoryResponseV1 {
   enabled: boolean;

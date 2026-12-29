@@ -39,7 +39,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { ensureGbrainHome } from './gbrain-home.ts';
-import { durableSsrfFlags } from './git-remote.ts';
+import { durableSsrfFlags } from './git-transport.ts';
 import { isCredentialInjectingProxy } from './execution-env.ts';
 import { gitChildEnv } from './git-env.ts';
 import { stripUrlSecrets } from './url-redact.ts';

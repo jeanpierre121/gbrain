@@ -24911,7 +24911,7 @@ function renderEnvelopeSafeBoundedMemoryTextBlock(items) {
   return lines.join(`
 `);
 }
-var BOUNDED_MEMORY_SCHEMA_VERSION = "bounded-memory-v1", BOUNDED_MEMORY_FLAG_ENV = "GBRAIN_MEMORY_MOMENT_BOUNDED_RESPONSE", BOUNDED_MEMORY_CLAIM_MAX_CHARS = 600, BOUNDED_MEMORY_MAX_ITEMS_HARD_CAP = 16, DEFAULT_BOUNDED_MEMORY_BUDGETS, SLIM_TRUSTED_UNQUOTED_TIERS;
+var BOUNDED_MEMORY_SCHEMA_VERSION = "bounded-memory-v1", BOUNDED_MEMORY_FLAG_ENV = "GBRAIN_MEMORY_MOMENT_BOUNDED_RESPONSE", BOUNDED_MEMORY_CLAIM_MAX_CHARS = 600, BOUNDED_MEMORY_MAX_ITEMS_HARD_CAP = 16, DEFAULT_BOUNDED_MEMORY_BUDGETS, FROZEN_EMPTY_ITEMS, CONSTANT_SILENT_WIRE_ENVELOPE, SLIM_TRUSTED_UNQUOTED_TIERS;
 var init_contract_envelope = __esm(() => {
   DEFAULT_BOUNDED_MEMORY_BUDGETS = Object.freeze({
     max_items_turn: 4,
@@ -24920,6 +24920,15 @@ var init_contract_envelope = __esm(() => {
     max_added_tokens: 250,
     incremental_p95_latency_budget_ms: 150,
     extra_foreground_model_calls: 0
+  });
+  FROZEN_EMPTY_ITEMS = Object.freeze([]);
+  CONSTANT_SILENT_WIRE_ENVELOPE = Object.freeze({
+    schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+    outcome: "silent",
+    items: FROZEN_EMPTY_ITEMS,
+    evaluation_fingerprint: "opaque",
+    silence_reason: null,
+    freshness_as_of: null
   });
   SLIM_TRUSTED_UNQUOTED_TIERS = new Set(["user_confirmed", "operator_curated", "tool_observed"]);
 });

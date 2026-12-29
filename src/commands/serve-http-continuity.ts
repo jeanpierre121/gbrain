@@ -12,7 +12,6 @@ import { basename, join } from 'node:path';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   CONTINUITY_API_VERSION,
-  PROBLEM_CONTENT_TYPE,
   WORKER_FORBIDDEN_PROPOSE_KEYS,
   advanceTaskLease,
   approveAction,
@@ -36,7 +35,7 @@ import {
 import { ownerMemberId } from '../core/access/owner.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
-import { buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
+import { PROBLEM_CONTENT_TYPE, buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { createTurn1SnapshotSyncer } from './continuity-turn1-snapshot.ts';
 import {
