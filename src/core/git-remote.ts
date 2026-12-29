@@ -23,7 +23,6 @@ import { execFileBounded } from './bounded-child-exec.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
 export { GIT_SSRF_FLAGS, GIT_SSRF_SUBCOMMAND_FLAGS, buildGitEnv, GIT_ENV, GIT_ENV_AUTH, durableSsrfFlags } from './git-transport.ts';
-import { pullShared, acquireCommitLockAsync } from './git/commit-push.ts';
 
 export type RemoteUrlErrorCode =
   | 'invalid_url'
@@ -220,6 +219,7 @@ export async function pullRepo(repoPath: string, opts: { timeoutMs?: number; sig
   if (fetch.error) fail(fetch.stderr.trim() || fetch.error.message, fetch.error);
   let lock: { release(): Promise<void> };
   try {
+    const { acquireCommitLockAsync } = await import('./git/commit-push.ts');
     lock = await acquireCommitLockAsync(repoPath, undefined, opts.signal);
   } catch (e) {
     return fail((e as Error).message, opts.signal?.aborted ? Object.assign(new Error('pull stopped'), { code: 'ABORT_ERR' }) : e);
@@ -576,6 +576,7 @@ export function divergenceSafePull(
 ): PullOutcome {
   assertManagedFilesystemWrite(repoPath);
   try {
+    const { pullShared } = require('./git/commit-push.ts') as typeof import('./git/commit-push.ts');
     const r = pullShared(repoPath, { requireClean: true, remoteBranch: branch, fetchTimeoutMs: opts.timeoutMs ?? 300_000 });
     if (r.status === 'advanced') return { status: 'advanced', from: r.from!, to: r.to! };
     if (r.status === 'skipped_dirty' || r.status === 'lagging') return { status: 'skipped_dirty' };

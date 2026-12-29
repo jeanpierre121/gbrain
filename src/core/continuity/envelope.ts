@@ -6,7 +6,7 @@ import { redactCredentialText } from '../creds/redact.ts';
 import {
   CONSTANT_SILENT_WIRE_ENVELOPE,
   type ConstantSilentWireEnvelope,
-} from '../memory-moment/pre-action-check.ts';
+} from '../memory-moment/contract-envelope.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import {
   CONTINUITY_TURN1_MAX_BYTES,

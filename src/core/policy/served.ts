@@ -20,7 +20,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { readBrainRef } from '../brain-ref.ts';
-import { POLICY_SCOPES, resolvePolicy, type PolicyScope, type PolicyState } from './store.ts';
+import { POLICY_SCOPES, type PolicyScope } from './slugs.ts';
+import type { PolicyState } from './store.ts';
 import { readEnforcement, type EnforcementMode } from './enforcement.ts';
 import { prefilterLines, readToolMap, toolMapDigest, type ToolMapEntry } from './tool-map.ts';
 import type { PolicyRule } from './fence.ts';
@@ -58,6 +59,7 @@ export const prefilterPath = (home?: string): string => join(policyDir(home), 'p
  */
 export async function buildServedSnapshot(engine: BrainEngine, opts: { now?: Date; scopes?: readonly PolicyScope[] } = {}): Promise<ServedSnapshot> {
   const now = opts.now ?? new Date();
+  const { resolvePolicy } = await import('./store.ts');
   const scopes = POLICY_SCOPES.filter(s => !opts.scopes || opts.scopes.includes(s));
   const [served, enforcement, map, brain] = await Promise.all([Promise.all(scopes.map(s => resolvePolicy(engine, s))), readEnforcement(engine), readToolMap(engine), readBrainRef(engine)]);
   const body = {

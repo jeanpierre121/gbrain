@@ -43,16 +43,26 @@ describe('cliFastPath mirrors main()\'s first branches', () => {
     expect(cliFastPath(['--brain'])).toBeNull();
   });
 
-  test('the skill-resolver hook lane takes its own fast path; other lanes, events and help forms go to the dispatcher', () => {
+  test('the skill-resolver hook lane takes its own fast path; its other events and help forms go to the dispatcher', () => {
     const lane = { GBRAIN_HOOK_LANE: 'skill-resolver' };
     expect(cliFastPath(['hook', 'user-prompt'], lane)).toBe('skill-resolver-lane');
     expect(cliFastPath(['hook', 'user-prompt', '--harness', 'codex'], lane)).toBe('skill-resolver-lane');
     expect(cliFastPath(['hook', 'session-start'], lane)).toBe('skill-resolver-lane');
-    expect(cliFastPath(['hook', 'user-prompt'], {})).toBeNull();
-    expect(cliFastPath(['hook', 'user-prompt'], { GBRAIN_HOOK_LANE: 'turn-rule' })).toBeNull();
     expect(cliFastPath(['hook', 'stop'], lane)).toBeNull();
     expect(cliFastPath(['hook', 'user-prompt', '--help'], lane)).toBeNull();
     expect(cliFastPath(['get', 'some/page'], lane)).toBeNull();
+  });
+
+  test('a session event takes the hook path in every other lane; any other form and member mode go to the dispatcher', () => {
+    for (const event of ['user-prompt', 'session-start', 'stop', 'session-end']) {
+      expect(cliFastPath(['hook', event], {})).toBe('hook');
+      expect(cliFastPath(['hook', event, '--harness', 'codex'], {})).toBe('hook');
+      expect(cliFastPath(['hook', event], { GBRAIN_HOOK_LANE: 'turn-rule' })).toBe('hook');
+      expect(cliFastPath(['hook', event], { GBRAIN_ENFORCED_MEMBER: '' })).toBeNull();
+    }
+    for (const argv of [['hook'], ['hook', 'pre-tool'], ['hook', 'policy-fetch'], ['hook', 'nope'], ['hook', 'stop', '--help'], ['hook', 'stop', '--nope'],
+      ['hook', 'stop', '--dry-run'], ['hook', 'stop', '--harness'], ['hook', 'stop', '--harness=codex'], ['hook', 'stop', '--harness', '--help'],
+      ['--quiet', 'hook', 'stop'], ['hook', 'stop', '--harness', 'codex', '--quiet']]) expect(cliFastPath(argv, {})).toBeNull();
   });
 });
 

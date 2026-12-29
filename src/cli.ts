@@ -2,8 +2,9 @@
 /**
  * gbrain CLI entry point (`bun src/cli.ts`, the `gbrain` bin, the compiled
  * binary). Runs the process-level setup, then answers the engine-free fast
- * paths (`--version`, `version`, bare `gbrain`, `--help`, `-h`, and the
- * skill-resolver hook lane's `hook user-prompt|session-start`) itself, or
+ * paths (`--version`, `version`, bare `gbrain`, `--help`, `-h`, the
+ * skill-resolver hook lane's `hook user-prompt|session-start`, and the four
+ * session events of `gbrain hook`) itself, or
  * loads the dispatcher (src/cli/main.ts) with a dynamic import. The dispatcher
  * pulls in every operation and command module, so the fast paths skip that
  * import graph entirely. Every static import here is paid by every invocation:
@@ -14,17 +15,27 @@ import { exitOnUnsupportedBun } from './core/runtime-version.ts';
 import { installCleanupSignalHandlers } from './core/serve-invocation.ts';
 import { shouldForceExitAfterMain, flushThenExit, currentExitCode, installStdoutPipeDelivery } from './core/cli-force-exit.ts';
 import { agentJsonGuardMode } from './cli/json-guard.ts';
-import { parseGlobalFlags } from './core/cli-options.ts';
+import { parseGlobalFlags, setCliOptions } from './core/cli-options.ts';
 import { isScriptRuntime, runCliPreflight } from './core/cli-preflight.ts';
 import { printHelp } from './cli/top-help.ts';
 import { withLocalScope } from './core/engine-scope-store.ts';
+
+type FastPath = 'help' | 'version' | 'skill-resolver-lane' | 'hook';
+
+const HOOK_SESSION_EVENTS = ['user-prompt', 'session-start', 'stop', 'session-end'];
+
+/** `hook <session event> [--harness <name>]` and nothing else: main() answers every other form (its flag checks and refusals live there). */
+function isHookSessionEvent(argv: string[]): boolean {
+  return argv[0] === 'hook' && HOOK_SESSION_EVENTS.includes(argv[1] ?? '')
+    && (argv.length === 2 || (argv.length === 4 && argv[2] === '--harness' && !argv[3]!.startsWith('-')));
+}
 
 /**
  * The fast path main() would take for `argv`, or null when the dispatcher must
  * run. Mirrors main()'s first branches after global-flag parsing; a parse
  * error falls through so the dispatcher reports it exactly as before.
  */
-export function cliFastPath(argv: string[], env: NodeJS.ProcessEnv = process.env): 'help' | 'version' | 'skill-resolver-lane' | null {
+export function cliFastPath(argv: string[], env: NodeJS.ProcessEnv = process.env): FastPath | null {
   let rest: string[];
   try {
     rest = parseGlobalFlags(argv).rest;
@@ -36,6 +47,7 @@ export function cliFastPath(argv: string[], env: NodeJS.ProcessEnv = process.env
   if (command === '--version' || command === 'version') return 'version';
   if (env.GBRAIN_HOOK_LANE === 'skill-resolver' && env.GBRAIN_ENFORCED_MEMBER === undefined && command === 'hook' && (rest[1] === 'user-prompt' || rest[1] === 'session-start')
     && !rest.some(a => a === '--help' || a === '-h')) return 'skill-resolver-lane';
+  if (env.GBRAIN_HOOK_LANE !== 'skill-resolver' && env.GBRAIN_ENFORCED_MEMBER === undefined && isHookSessionEvent(argv)) return 'hook';
   return null;
 }
 
@@ -57,8 +69,29 @@ async function runSkillResolverLaneFastPath(): Promise<void> {
   await (await import('./core/skills/resolver/hook-lane.ts')).runSkillResolverLane(event, harness === 'codex' || harness === 'hermes' ? harness : 'claude-code');
 }
 
-async function runFastPath(path: 'help' | 'version' | 'skill-resolver-lane'): Promise<void> {
+/** main()'s steps for a hook session event, in its order, without the dispatcher's module graph. */
+async function runHookFastPath(): Promise<void> {
+  await runCliPreflight();
+  const { cliOpts, rest } = parseGlobalFlags(process.argv.slice(2));
+  setCliOptions(cliOpts);
+  const args = rest.slice(1);
+  // The preflight reads ~/.gbrain/.env, so member mode can start here.
+  if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) {
+    (await import('./cli/telemetry-hook.ts')).armCliTelemetryExitHook();
+    const [{ enforcedGate }, { isThinClient }, { tryLoadConfig }] = await Promise.all([import('./cli/enforced-member.ts'), import('./core/config.ts'), import('./cli/safe-config.ts')]);
+    await enforcedGate({ command: 'hook', args, opName: undefined, helpRequested: false, asFlag: false, thinClient: isThinClient(tryLoadConfig()) });
+  }
+  // Children the hook starts inherit it, as from main(): they run no update check.
+  if (process.env.NODE_ENV !== 'test') process.env.GBRAIN_SKIP_STARTUP_HOOKS ||= '1';
+  await (await import('./cli/commands/hook.ts')).run(args);
+  try {
+    if ((await import('./core/telemetry/client.ts')).currentTier() !== 'off') (await import('./cli/telemetry-hook.ts')).recordCliExitOnce(currentExitCode());
+  } catch { /* telemetry never changes the exit code */ }
+}
+
+async function runFastPath(path: FastPath): Promise<void> {
   if (path === 'skill-resolver-lane') return runSkillResolverLaneFastPath();
+  if (path === 'hook') return runHookFastPath();
   await runCliPreflight();
   if (path === 'help') printHelp();
   else console.log(`gbrain ${VERSION}`);

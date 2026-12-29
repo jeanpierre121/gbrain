@@ -3,7 +3,7 @@
  * for HARNESS-287038 Phase A continuity ledger.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { PROBLEM_CONTENT_TYPE, type ProblemSideEffects } from '../creds/problem-details.ts';
+import type { ProblemSideEffects } from '../creds/problem-details.ts';
 import { redactCredentialText } from '../creds/redact.ts';
 
 export const CONTINUITY_API_VERSION = 'v1' as const;
@@ -484,8 +484,6 @@ export function buildContinuityProblemDetails(input: {
     ...(input.effectSlot ? { effect_slot: input.effectSlot } : {}),
   };
 }
-
-export { PROBLEM_CONTENT_TYPE };
 
 export function canonicalizeAudience(audience: readonly string[]): string[] {
   const deduped = new Set<string>();
