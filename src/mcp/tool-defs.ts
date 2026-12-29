@@ -126,8 +126,8 @@ export function toolAnnotations(op: OperationMeta): McpToolDef['annotations'] | 
 /**
  * Build MCP tool definitions from operations.
  *
- * Default emission (no opts / strictParams false) is BYTE-IDENTICAL to the
- * pre-WP3 output — pinned by test/mcp-tool-defs.test.ts. With
+ * Default emission (no opts / strictParams false) has the exact shape that
+ * test/mcp-tool-defs.test.ts pins, and `LONG_REPLY_TOOLS` carry `_meta`. With
  * `strictParams: true` (mcp.strict_params = 'reject'), each inputSchema
  * additionally declares the `_meta`/`dry_run` passthrough keys and closes
  * the schema with `additionalProperties: false`, keeping client-side
