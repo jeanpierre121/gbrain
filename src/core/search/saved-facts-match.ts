@@ -150,15 +150,16 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
   const text = `lower(f.fact || ' ' || COALESCE(f.entity_slug, ''))`;
   // `held` lists the query words each fact holds, for every fact the read policy could admit: these conditions read the
   // fact's own columns only and admit more than the policy, which follows on the facts that hold enough words.
-  const own = `f.source_id = ANY($1::text[]) AND f.source != ALL($2::text[])${worldOnlyFacts(ctx.remote) ? ` AND ${factVisibilityCandidateSql('f', ['world'])}` : ''}`;
-  // One scan of the facts keyword index per word: a fact's document, the costly part, is not built again.
+  const own = (source: string) => `${source} = ANY($1::text[]) AND f.source != ALL($2::text[])${worldOnlyFacts(ctx.remote) ? ` AND ${factVisibilityCandidateSql('f', ['world'])}` : ''}`;
+  // One scan of the facts keyword index per word: a fact's document, the costly part, is not built again. `|| ''` keeps
+  // the planner off the source index, where a source newer than the statistics looks empty and each word reads all of it.
   const byWord = `SELECT f.id, array_agg(w.i ORDER BY w.i) AS matched
-         FROM w CROSS JOIN LATERAL (SELECT f.id FROM facts f WHERE ${own} AND f.expired_at IS NULL AND ${doc} @@ w.tq OFFSET 0) f
+         FROM w CROSS JOIN LATERAL (SELECT f.id FROM facts f WHERE ${own("f.source_id || ''")} AND f.expired_at IS NULL AND ${doc} @@ w.tq OFFSET 0) f
          WHERE NOT (SELECT small FROM k) GROUP BY f.id`;
   // One document per fact, where the index cannot serve: CJK substrings, expired facts, and a small scope, which the planner
   // may read without that index (a table with no statistics), and byWord would then build every document once per word.
   const byFact = (rows: string) => `SELECT f.id, ARRAY(SELECT w.i FROM w, (SELECT ${doc} AS d OFFSET 0) x WHERE CASE WHEN w.pat IS NOT NULL THEN ${text} LIKE w.pat ELSE x.d @@ w.tq END ORDER BY w.i) AS matched
-         FROM facts f, k WHERE ${own} AND ${rows} AND ${cjk ? `(${doc} @@ k.anyq OR ${text} LIKE ANY(k.pats))` : `${doc} @@ k.anyq`}`;
+         FROM facts f, k WHERE ${own('f.source_id')} AND ${rows} AND ${cjk ? `(${doc} @@ k.anyq OR ${text} LIKE ANY(k.pats))` : `${doc} @@ k.anyq`}`;
   const held = [
     ...(cjk ? [byFact('f.expired_at IS NULL')] : [byWord, byFact('f.expired_at IS NULL AND (SELECT small FROM k)')]),
     ...(scope.beforeDate ? [byFact('f.expired_at IS NOT NULL AND f.superseded_by IS NOT NULL')] : []),
