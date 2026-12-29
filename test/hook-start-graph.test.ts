@@ -102,6 +102,12 @@ describe('hook start path', () => {
     if (event === 'session-start') expect(hook.out).toContain('acme-example renewal');
   });
 
+  test.each(EVENTS)('%s ends with 0 when GBRAIN_HOME is not an absolute path', async (event) => {
+    const [hook, main] = await both(['hook', event], {}, { GBRAIN_HOME: 'relative/brain' });
+    expect([hook.code, hook.out, hook.err]).toEqual([main.code, main.out, main.err]);
+    expect([hook.code, hook.err]).toEqual([0, '']);
+  });
+
   test('member mode set in ~/.gbrain/.env stays silent', async () => {
     const [hook, main] = await both(['hook', 'session-start'], { '.env': 'GBRAIN_ENFORCED_MEMBER=alice-example\n' });
     expect([hook.code, hook.out, hook.err]).toEqual([main.code, main.out, main.err]);

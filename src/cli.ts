@@ -84,7 +84,9 @@ async function runHookFastPath(): Promise<void> {
   // Children the hook starts inherit it, as from main(): they run no update check.
   if (process.env.NODE_ENV !== 'test') process.env.GBRAIN_SKIP_STARTUP_HOOKS ||= '1';
   await (await import('./cli/commands/hook.ts')).run(args);
-  if ((await import('./core/telemetry/client.ts')).currentTier() !== 'off') (await import('./cli/telemetry-hook.ts')).recordCliExitOnce(currentExitCode());
+  try {
+    if ((await import('./core/telemetry/client.ts')).currentTier() !== 'off') (await import('./cli/telemetry-hook.ts')).recordCliExitOnce(currentExitCode());
+  } catch { /* telemetry never changes the exit code */ }
 }
 
 async function runFastPath(path: FastPath): Promise<void> {
