@@ -350,6 +350,12 @@ async function resolveInScope(
       resolved.push({ slug, source_id: src, arm, matchedNorm });
     }
   };
+  // Arm 2's read needs nothing from the aliases, so it starts beside them; arm 2 takes its result or its failure below.
+  const useSurnameArm = surnamePatterns.length > 0;
+  const namesRead = Promise.allSettled([(async () => engine.readReflexPages(scope, {
+    kind: 'names', titlesLc, exactSlugs, slugSuffixes,
+    ...(useSurnameArm ? { surnamePatterns } : {}),
+  }))()]);
   // Arm 1 — alias-first. Unambiguous single-slug hits only, per source (no
   // engine-interface change for federation). Guarded: pre-v110 brains throw
   // "relation page_aliases does not exist" — swallow and continue.
@@ -359,12 +365,6 @@ async function resolveInScope(
   // Results are folded back in sourceIds order so pointer ordering stays
   // deterministic. Per-source failures degrade independently (pre-v110
   // brains have no page_aliases table).
-  // Arm 2's read needs nothing from the aliases, so it starts beside them; arm 2 takes its result or its failure below.
-  const useSurnameArm = surnamePatterns.length > 0;
-  const namesRead = Promise.allSettled([(async () => engine.readReflexPages(scope, {
-    kind: 'names', titlesLc, exactSlugs, slugSuffixes,
-    ...(useSurnameArm ? { surnamePatterns } : {}),
-  }))()]);
   const aliasResults = await Promise.allSettled(
     sourceIds.map((src) => engine.resolveAliases(aliasNorms, { sourceId: src })),
   );
