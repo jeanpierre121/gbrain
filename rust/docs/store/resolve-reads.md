@@ -22,7 +22,7 @@ its page records (`crates/gbrain-store/src/cli_reads/resolve_reads.rs`) and has 
 - **Source.** Every read takes one source.
 - **Privacy.** `readLivePageTypes` and the `same_name` and `near` arms of `readTrigramCandidates` take the page policy of `facts/privacy.rs` that the TypeScript side derives from the
   resolver privacy; a read floor it cannot map to a store policy refuses typed before the call.
-- **Similarity.** `lower(title) % $2` is the pg_trgm similarity (f32) against the 0.3 threshold, and
+- **Similarity.** `title % $2` is the pg_trgm similarity (f32) against the 0.3 threshold, and
   `slug ILIKE '%' || $3 || '%'` keeps `%` and `_` in the fragment as wildcards. The rank is the larger of the title and
   slug similarities as a `real`, and `score` is that `real` as JavaScript reads it.
 - **Retired pages.** `readTrigramCandidates`, `readPrefixCandidates`, `readPrefixDirs`, `readPrefixTitleMatches` and `readNamedEntitySlugs` skip retired pages (`retiredPageSql`): canonical false or no, a
