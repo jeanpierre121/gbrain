@@ -446,6 +446,7 @@ export async function importFromContent(
 
     const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
     if (collisionOwner) {
+      if (opts.onlyUnchanged) throw new ImportUndecidedError();
       process.stderr.write(
         `[import] slug collision: ${opts.sourcePath} and ${collisionOwner} both map to ${slug} ` +
         `in source ${sourceId ?? 'default'}; keeping ${collisionOwner}. Rename one file to import both.\n`
@@ -1051,7 +1052,7 @@ export async function importFromFile(
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
-  if (opts.onlyUnchanged && (!isMarkdownFilePath(relativePath) || opts.bodyPolicy)) throw new ImportUndecidedError();
+  if (opts.onlyUnchanged && !isMarkdownFilePath(relativePath)) throw new ImportUndecidedError();
   // Defense-in-depth: reject symlinks before reading content.
   const lstat = lstatSync(filePath);
   if (lstat.isSymbolicLink()) {

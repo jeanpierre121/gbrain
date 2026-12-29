@@ -14,7 +14,7 @@ import { bodyStorageOf } from './persistence/segmented-apply.ts';
 import { registerSliceView } from './persistence/slice-memo.ts';
 import { SAFE_FENCE_CHUNKER_VERSION } from './search/safe-chunks.ts';
 import { isLostConnection, SETTLE_PAUSES_MS, throughConnectionLoss } from './settled-transaction.ts';
-import { isMarkdownFilePath, slugifyPath } from './sync.ts';
+import { isMarkdownFilePath, resolveSlugForPath } from './sync.ts';
 
 const BATCH_MAX_FILES = 100;
 /** One or two files, when they did change, cost more trips with the batch reads than without. */
@@ -76,7 +76,7 @@ export async function settleUnchangedImports(engine: BrainEngine, files: readonl
   const { sourcePathOf, held, settle, signal, ...opts } = run;
   const filesOf = new Map<string, number>();
   const named = files.map(filePath => {
-    const sourcePath = sourcePathOf(filePath), slug = slugifyPath(sourcePath);
+    const sourcePath = sourcePathOf(filePath), slug = resolveSlugForPath(sourcePath);
     filesOf.set(slug, (filesOf.get(slug) ?? 0) + 1);
     return { filePath, sourcePath, slug };
   });

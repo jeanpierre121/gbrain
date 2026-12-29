@@ -5,7 +5,7 @@
  *    is called unchanged only when importing that file alone says so with the same result; a page another writer changes
  *    between the batch's reads and its answer, and every file the batch cannot judge, is imported as before; the counts,
  *    the callback, the warnings and a held file stay the same.
- * 2. Fails when: each unchanged file gets its own reads or its own transaction again (18 round trips each before), the
+ * 2. Fails when: each unchanged file gets its own reads or its own transaction again (about 20 round trips each before), the
  *    closing check is dropped (a page rewritten or deleted meanwhile stays as it is without an error), or a file with its
  *    own message or its own row to write is settled in a batch.
  * 3. Existing coverage: persistence-import-batch (managed imports) and import-resume (counts) never look at the statements
@@ -164,6 +164,25 @@ for (const backend of testBackends()) describe(`unchanged files of an unmanaged 
     await run(f.root);
     const between = Array.from({ length: 250 }, (_, i) => `absent${i}.md`);
     expect((await left(f, ['Far Apart.md', ...between, 'far-apart.md'])).rest).toEqual(['Far Apart.md', ...between, 'far-apart.md']);
+  }, 240_000);
+
+  test('a note and a code file of one page are imported in their order, so the note stays', async () => {
+    const f = folder(Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`n${i}.md`, note(`N ${i}`)])));
+    const page = f.slug('').slice(0, -1);
+    f.write({ [`../${page}.ts`]: 'export const tool = 1;\n', [`../${page}-ts.md`]: note('Tool') });
+    for (let i = 0; i < 3; i++) {
+      await run(f.root, [], { strategy: 'auto' });
+      expect((await engine.getPage(`${page}-ts`, { sourceId: 'default' }))?.compiled_truth).toContain('Notes about Tool.');
+    }
+  }, 240_000);
+
+  test('a file whose page belongs to another file says so once', async () => {
+    const f = folder({ 'Foo Bar.md': note('Foo'), 'a.md': note('A'), 'b.md': note('B') });
+    await run(f.root);
+    f.write({ 'Foo Bar!.md': note('Foo again') });
+    const again = await run(f.root, [], { exclude: ['**/Foo Bar.md'] });
+    expect(again).toMatchObject({ imported: 0, errors: 0 });
+    expect(again.said.filter(line => line.includes('slug collision'))).toHaveLength(1);
   }, 240_000);
 
   test('a page another writer changes while the batch is judged is imported', async () => {
