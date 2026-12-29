@@ -22,7 +22,7 @@ import { paidSaveLost, settledPaidSave } from './import-paid-save.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
-import { importSizeLimit, MAX_FILE_SIZE, screenImportContent, settleContentDisposition, stripGateOwnedMarkers, type ContentRefusal, type FenceScreen } from './import-screen.ts';
+import { ImportUndecidedError, importSizeLimit, MAX_FILE_SIZE, screenImportContent, settleContentDisposition, stripGateOwnedMarkers, type ContentRefusal, type FenceScreen } from './import-screen.ts';
 import type { WriteGateAssessment, WriteGateInput } from './write-gate.ts';
 import { applyImportFences } from './fence-repair/import-step.ts';
 import type { FenceIssueWire } from './fence-repair/tier1.ts';
@@ -48,7 +48,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 // precedent as embed-stale.ts.
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { keptEmbedVectors } from './ai/embed-batch-plan.ts';
-import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
+import { slugifyPath, slugifyCodePath, isCodeFilePath, isMarkdownFilePath, hasMalformedPathSegment } from './sync.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -167,6 +167,9 @@ export { MAX_FILE_SIZE };
 export const slugConflictHoldMessage = (relativePath: string, expectedSlug: string): string =>
   `The frontmatter slug of ${relativePath} does not match its path-derived slug "${expectedSlug}". Remove the frontmatter "slug:" line or move the file.`;
 
+const recordsOrigin = (current: Pick<Page, 'source_path' | 'source_uri'> | null, sourcePath: string | undefined, originUri: string | null): boolean =>
+  current?.source_path === sourcePath && (originUri === null || current?.source_uri === originUri);
+
 /**
  * #4588: refresh `pages.source_path` on the import SKIP path. A row whose slug
  * moved before the sync rename repair (GATE13) existed still names the OLD
@@ -185,7 +188,7 @@ export const slugConflictHoldMessage = (relativePath: string, expectedSlug: stri
  */
 async function refreshSourcePath(engine: BrainEngine, slug: string, sourceId: string | undefined, sourcePath: string | undefined,
   current: Pick<Page, 'source_path' | 'source_uri'> | null, originUri: string | null): Promise<void> {
-  if (!sourcePath || (current?.source_path === sourcePath && (originUri === null || current.source_uri === originUri))) return;
+  if (!sourcePath || recordsOrigin(current, sourcePath, originUri)) return;
   try {
     // Keep this optional legacy repair inside a savepoint: a rejected SQL
     // statement must not poison the surrounding canonical transaction.
@@ -336,6 +339,8 @@ export async function importFromContent(
     holdNoncanonicalPrivate?: boolean;
     /** Runs in the transaction that stores the page; `unchanged`: its content was already stored. */
     beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>;
+    /** Only asks: returns the `skipped` result of content that is already stored, and throws `ImportUndecidedError`, before it writes or reports anything, for any other. The caller checks the safe-chunk fence. */
+    onlyUnchanged?: boolean;
     /** GST-2112: the revision (null: no page) a caller's check read; a different base refuses `revision_conflict`, and the write transaction re-proves the base. */
     expectedBaseRevision?: string | null;
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
@@ -397,9 +402,10 @@ export async function importFromContent(
       },
     });
 
+    if (opts.onlyUnchanged && (screen as { fences?: FenceScreen }).fences) throw new ImportUndecidedError();
     // Content-sanity (#1699) and write-gate (#5575) disposition before the hash (import-screen.ts).
     const effectiveTags = opts.writeGate?.replaceTags ? [...opts.writeGate.replaceTags] : (opts.writeGate?.existingTags ?? opts.existingSnapshot?.tags)?.length ? [...new Set([...(opts.writeGate?.existingTags ?? opts.existingSnapshot?.tags ?? []), ...parsed.tags])].sort() : parsed.tags;
-    const disposition = await settleContentDisposition(engine, parsed, { slug, sourceId, stripped: opts.preserveGateMarkers !== true, effectiveTags, ...(opts.writeGate ? { writeGate: opts.writeGate } : {}) });
+    const disposition = await settleContentDisposition(engine, parsed, { slug, sourceId, stripped: opts.preserveGateMarkers !== true, effectiveTags, ...(opts.writeGate ? { writeGate: opts.writeGate } : {}), ...(opts.onlyUnchanged ? { onlyClean: true } : {}) });
     const { quarantined: pageQuarantined, flagged: pageFlagged, flagReason: pageFlagReason } = disposition;
 
     // v0.39.3.0 CV8 — DB content_hash excludes timestamp-bearing frontmatter
@@ -572,19 +578,21 @@ export async function importFromContent(
         : !legacyHashMatch && await sameContentAnyKeyOrder(engine, existing, existingSnapshot?.tags ?? null, page, sourceId ?? 'default'));
     const unchanged = await unchangedAs(parsedPage) || (suppliedTrustMarker !== parsed.frontmatter.trust_tier
       && await unchangedAs({ ...parsedPage, frontmatter: suppliedTrustMarkerView(parsed.frontmatter, suppliedTrustMarker) }));
+    if (opts.onlyUnchanged && (!unchanged || projectionDue || !recordsOrigin(existing, opts.sourcePath, originUri))) throw new ImportUndecidedError();
     if (existing && unchanged) {
+      const result: ImportResult = { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...fenceFields };
+      if (opts.onlyUnchanged) return result;
       // #5050: unchanged content chunked before the safe-chunk fence is re-sealed
       // projection-only; the canonical write stays a no-op.
       const reseal = await projectionBelowSafeFence(engine, existing.id);
       if (opts.prepare) {
-        const result: ImportResult = { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...fenceFields };
         return opts.prepare({ slug, parsedPage, beforeOverlay, observedRevision: (existing as typeof existing & { knowledge_revision?: string }).knowledge_revision ?? null,
           noop: true, result, validate: async () => {},
           apply: async tx => { if (reseal) await queuePageProjection(tx, sourceId ?? 'default', slug, 'safe_chunk_reseal'); } });
       }
       await persistUnchanged();
       const resealed = reseal || projectionDue ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
-      return { slug, status: 'skipped', chunks: 0, parsedPage, ...(typeWarning ? { type_warning: typeWarning } : {}), ...(resealed ? { resealed } : {}), ...fenceFields };
+      return { ...result, ...(resealed ? { resealed } : {}) };
     }
 
     if (existing && legacyHashMatch && bodyStorageOf(existing) === 'segmented') throw pageBodySegmentedError(existing, 'legacy hash reconciliation');
@@ -1038,9 +1046,12 @@ export async function importFromFile(
     content_author?: string | null; /** The file's text, when the caller has already acted on it: the file is not read again. */ text?: string;
     /** importFromContent `beforeCommit`; a file that is not Markdown ignores it. */
     beforeCommit?: (tx: BrainEngine, slug: string, unchanged?: boolean) => Promise<void>;
+    /** importFromContent `onlyUnchanged`, for a Markdown file; a refused file still returns its refusal. */
+    onlyUnchanged?: boolean;
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
+  if (opts.onlyUnchanged && (!isMarkdownFilePath(relativePath) || opts.bodyPolicy)) throw new ImportUndecidedError();
   // Defense-in-depth: reject symlinks before reading content.
   const lstat = lstatSync(filePath);
   if (lstat.isSymbolicLink()) {
@@ -1190,6 +1201,7 @@ export async function importFromFile(
   // Emit the dual-channel audit entry AFTER we know we're not going to
   // short-circuit, so we don't log noise for failed imports.
   if (usedFrontmatterFallback) {
+    if (opts.onlyUnchanged) throw new ImportUndecidedError();
     logSlugFallback(resolvedSlug, relativePath, fallbackReason);
   }
 

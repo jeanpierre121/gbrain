@@ -112,6 +112,9 @@ export async function effectiveBytesBlock(engine: BrainEngine): Promise<number> 
   return Math.min(block, PAGE_MAX_BYTES);
 }
 
+/** An import asked only whether its content is stored already (`onlyUnchanged`) can't say so. */
+export class ImportUndecidedError extends Error {}
+
 export interface ContentDispositionContext {
   slug: string;
   sourceId?: string;
@@ -123,6 +126,8 @@ export interface ContentDispositionContext {
   bodyBytes?: number;
   /** Wave B: the bytes_block a streamed page is judged against while `content_sanity.bytes_block` is unset (its page ceiling). */
   defaultBytesBlock?: number;
+  /** Throws `ImportUndecidedError`, before anything is reported, for content either gate has something to say about. */
+  onlyClean?: boolean;
   /** Full post-write tag set when the caller unions existing page tags or replaces tags outside the parsed Markdown. */
   effectiveTags?: readonly string[];
 }
@@ -175,6 +180,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   // default, or reject (throw → sync-failure) when the operator opts in.
   const junkDisposition = sanityCfg.junkDisposition;
   const sanityResult = await carryStoredQuarantineOverride(engine, parsed, assessImportSanity(parsed, sanityCfg, ctx.bodyBytes, ctx.defaultBytesBlock), { slug, sourceId, stripped: ctx.stripped });
+  if (ctx.onlyClean && (sanityDisabled || sanityResult.reasons.length)) throw new ImportUndecidedError();
   if (!sanityDisabled && !sanityResult.shouldQuarantine && sanityResult.flag_reason !== 'oversized' && (parsed.frontmatter[EMBED_SKIP_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') {
     delete parsed.frontmatter[EMBED_SKIP_KEY];
     if ((parsed.frontmatter[CONTENT_FLAG_KEY] as { reason?: unknown } | undefined)?.reason === 'oversized') delete parsed.frontmatter[CONTENT_FLAG_KEY];
@@ -273,6 +279,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   const gate = ctx.writeGate ? await applyTrustAllowRules(engine, assessPageForGate({ ...parsed, tags: ctx.effectiveTags ?? parsed.tags }, ctx.writeGate, sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG),
     { sourceId: sourceId ?? 'default', sourceUri: ctx.writeGate.origin?.source_uri ?? null }) : null;
   if (gate) {
+    if (ctx.onlyClean && gate.verdict !== 'allow') throw new ImportUndecidedError();
     if (gate.verdict === 'reject') throw writeGateRejectedError(gate);
     const detail = writeGateDetail(gate);
     for (const key of [QUARANTINE_KEY, CONTENT_FLAG_KEY]) {
