@@ -40,11 +40,7 @@ export async function pendingLegacyRows(engine: BrainEngine, sourceId: string, u
         AND NOT (f.id = ANY($2::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug)
         AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
         AND ${factOriginAllowedOnTargetSql('f', 'p')}
-        AND EXISTS (
-          SELECT 1 FROM sources s
-           WHERE s.id = f.source_id
-             AND s.local_path IS NOT NULL
-        )
+        AND (SELECT s.local_path IS NOT NULL FROM sources s WHERE s.id = $1)
       GROUP BY f.entity_slug`,
     [sourceId, undecided],
   )));

@@ -1004,7 +1004,7 @@ export async function runExtractFacts(
   let fenceStepFailed = false;
   if (!opts.dryRun) {
     try {
-      const fence = await fenceUnfencedFacts(engine, await planUnfencedFacts(engine, { sourceId }), { pageLockRoot: opts.pageLockRoot });
+      const fence = await fenceUnfencedFacts(engine, await planUnfencedFacts(engine, { sourceId, fenceableOnly: true }), { pageLockRoot: opts.pageLockRoot });
       result.unfencedRowsFenced = fence.fenced;
       fencedSlugs = fence.fenced_slugs;
       unboundRefused = new Set(fence.unbound_refused.map(page => page.slug));

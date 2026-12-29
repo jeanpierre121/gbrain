@@ -30,7 +30,8 @@ Usage:
 
 Runs the three bounded sweep passes against the connected brain:
   1. facts-fence reconciliation (zero-LLM): recently-modified pages with a
-     "## Facts" fence get their facts DB index reconciled.
+     "## Facts" fence that changed since their last reconcile get their
+     facts DB index reconciled.
   2. link/timeline extraction (zero-LLM): the same deterministic extraction
      "gbrain extract" runs, over recently-modified pages.
   3. corpus ingest (spend-gated): unprocessed transcript .txt files run

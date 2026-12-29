@@ -107,7 +107,9 @@ export interface ReusedSlugPage { source_id: string; slug: string; ids: number[]
 export async function listReusedSlugPages(raw: Raw, sourceIds: readonly string[]): Promise<ReusedSlugPage[]> {
   const read = renderFragment(sqlFragment`SELECT f.source_id, f.entity_slug AS slug, array_agg(f.id ORDER BY f.id) AS ids, count(*) FILTER (WHERE f.row_num IS NOT NULL) AS fenced
        FROM pages p JOIN facts f ON f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND f.dimension IS NULL
-      WHERE p.source_id = ANY(${[...sourceIds]}::text[]) AND p.deleted_at IS NULL AND ${SAVED_BEFORE_PAGE_TOOK_SLUG}
+      WHERE p.source_id = ANY(${[...sourceIds]}::text[]) AND p.deleted_at IS NULL
+        AND (p.source_id, p.slug) IN (SELECT r.source_id, unnest(ARRAY[r.old_slug, r.new_slug]) FROM ${RENAME_RECORDS} r)
+        AND ${SAVED_BEFORE_PAGE_TOOK_SLUG}
       GROUP BY f.source_id, f.entity_slug ORDER BY f.source_id, f.entity_slug`);
   const rows = await withRenameTables(() => raw.executeRaw<{ source_id: string; slug: string; ids: Array<number | string>; fenced: number | string }>(read.text, read.params));
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, ids: r.ids.map(Number), fenced: Number(r.fenced) }));
