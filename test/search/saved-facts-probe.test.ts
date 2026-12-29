@@ -35,7 +35,7 @@ async function savedFacts(remote: boolean): Promise<string[]> {
 
 /** The EXISTS probe of the saved-fact statement the last search ran. */
 function probeOf(sql: string): string {
-  const at = sql.indexOf('AND EXISTS (SELECT 1 FROM facts f WHERE');
+  const at = sql.indexOf('WHERE EXISTS (SELECT 1 FROM facts f WHERE');
   expect(at).toBeGreaterThan(-1);
   return sql.slice(at, sql.indexOf('LIMIT 1)', at));
 }
@@ -61,7 +61,7 @@ beforeAll(async () => {
   // Unbound and called with the caller's `this`: a transaction-scoped view of the engine must keep its own executor.
   const run = engine.executeRaw;
   engine.executeRaw = function (this: PGLiteEngine, ...args: Parameters<typeof run>) {
-    if (args[0].includes('FROM facts f, k') && args[0].includes('AND EXISTS (SELECT 1 FROM facts f WHERE')) { statements.push(args[0]); statementParams.push((args[1] ?? []) as unknown[]); }
+    if (args[0].includes('FROM facts f, k') && args[0].includes('WHERE EXISTS (SELECT 1 FROM facts f WHERE')) { statements.push(args[0]); statementParams.push((args[1] ?? []) as unknown[]); }
     return run.apply(this, args);
   } as typeof engine.executeRaw;
 }, 120_000);
@@ -77,7 +77,7 @@ describe('saved-fact match probe', () => {
     expect(probe).not.toMatch(/\bpages\b/);
     expect(probe).not.toContain('needs_rederive');
     expect(probe).toContain("f.visibility = 'world'");
-    const scan = statements[0]!.slice(0, statements[0]!.indexOf('AND EXISTS (SELECT 1 FROM facts f WHERE'));
+    const scan = statements[0]!.slice(0, statements[0]!.indexOf('WHERE EXISTS (SELECT 1 FROM facts f WHERE'));
     expect(scan).toContain('FROM pages pp');
     expect(scan).toContain('needs_rederive');
   });

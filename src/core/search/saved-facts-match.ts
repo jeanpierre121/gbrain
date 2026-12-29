@@ -16,7 +16,7 @@ import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
 import { hasCJK } from '../cjk.ts';
 import { privateFactFilterForReader, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
-import { grantedPrivateFactSql } from '../access/member-facts.ts';
+import { factVisibilityCandidateSql, grantedPrivateFactSql } from '../access/member-facts.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS, type CollapseColumns } from './entity-facts.ts';
 import { cutoffFactLifecycleSql } from './fact-relevance.ts';
 import { RETRACTION } from './retraction-cues.ts';
@@ -146,48 +146,66 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
          AND ${projectionEligibleSql('facts', 'f', { floor: scope.minTrust })}`;
   const lang = getFtsLanguage();
   const doc = factsFtsDocument('f');
-  // CJK words match as substrings; without one the scan is the any-word tsquery alone, which the facts keyword index serves.
+  const cjk = pats.some(Boolean);
+  const text = `lower(f.fact || ' ' || COALESCE(f.entity_slug, ''))`;
+  // `held` lists the query words each fact holds, for every fact the read policy could admit: these conditions read the
+  // fact's own columns only and admit more than the policy, which follows on the facts that hold enough words.
+  const own = `f.source_id = ANY($1::text[]) AND f.source != ALL($2::text[])${worldOnlyFacts(ctx.remote) ? ` AND ${factVisibilityCandidateSql('f', ['world'])}` : ''}`;
+  // One scan of the facts keyword index per word: a fact's document, the costly part, is not built again.
+  const byWord = `SELECT f.id, array_agg(w.i ORDER BY w.i) AS matched
+         FROM w CROSS JOIN LATERAL (SELECT f.id FROM facts f WHERE ${own} AND f.expired_at IS NULL AND ${doc} @@ w.tq OFFSET 0) f
+         WHERE NOT (SELECT small FROM k) GROUP BY f.id`;
+  // One document per fact, where the index cannot serve: CJK substrings, expired facts, and a small scope, which the planner
+  // may read without that index (a table with no statistics), and byWord would then build every document once per word.
+  const byFact = (rows: string) => `SELECT f.id, ARRAY(SELECT w.i FROM w, (SELECT ${doc} AS d OFFSET 0) x WHERE CASE WHEN w.pat IS NOT NULL THEN ${text} LIKE w.pat ELSE x.d @@ w.tq END ORDER BY w.i) AS matched
+         FROM facts f, k WHERE ${own} AND ${rows} AND ${cjk ? `(${doc} @@ k.anyq OR ${text} LIKE ANY(k.pats))` : `${doc} @@ k.anyq`}`;
+  const held = [
+    ...(cjk ? [byFact('f.expired_at IS NULL')] : [byWord, byFact('f.expired_at IS NULL AND (SELECT small FROM k)')]),
+    ...(scope.beforeDate ? [byFact('f.expired_at IS NOT NULL AND f.superseded_by IS NOT NULL')] : []),
+  ].join('\n         UNION ALL ');
   try {
     // Most searches have no saved fact to find: the uncorrelated EXISTS is an indexed probe
-    // (idx_facts_since) the planner runs once, before the keyword scan, and the scan is skipped
+    // (idx_facts_since) the planner runs once, before everything else, and the rest is skipped
     // when no fact qualifies; one statement, so one round trip either way. The probe reads the
-    // fact's own columns only: every row the scan returns passes it, so it never changes the
-    // result, and the page-eligibility filters stay on the scan, where they cost an index
-    // lookup per candidate. The any-word tsquery reads the facts keyword index's own expression.
+    // fact's own columns only: every row returned passes it, so it never changes the result.
     // A word the language drops as a stopword counts toward neither side of the threshold.
-    // The threshold is applied before the cut: a fact matching every word is never crowded
-    // out by newer facts that match fewer.
+    // The threshold (`kept`) comes before the read policy, which costs several page lookups per fact, and the policy
+    // comes before the cut: a fact the caller may not read never takes a place in the 200, and a fact matching every
+    // word is never crowded out by newer facts that match fewer. OFFSET 0 keeps the policy off the facts not kept.
+    // The sub-selects around $3 and $4 hide the number of words from the planner: when it sees them, each call looks
+    // cheaper than the cached plan and the statement is planned again every time (about 10 ms).
     // Cue rows below the threshold rank in a pool of their own, so full matches never push a correction past the cut.
     const rows = await ctx.engine.executeRaw<SavedFactMatch & CollapseColumns & { at: unknown; matched: unknown[]; need: unknown; cue: boolean; trust_rank: unknown; write_origin: unknown; beside: unknown[] | null; trust_tier: string | null; pool_rank: unknown; dimension: string | null }>(
       `WITH w AS (
          SELECT t.i, t.pat, plainto_tsquery('${lang}'::regconfig, t.term) AS tq
-         FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS t(term, pat, i)
+         FROM unnest((SELECT $3::text[]), (SELECT $4::text[])) WITH ORDINALITY AS t(term, pat, i)
          WHERE t.pat IS NOT NULL OR numnode(plainto_tsquery('${lang}'::regconfig, t.term)) > 0
        ), k AS (
-         SELECT count(*)::int AS n,
+         SELECT LEAST(4, GREATEST(LEAST(2, count(*)), ceil(count(*) * 0.75)))::int AS need,
            NULLIF(string_agg('(' || tq::text || ')', ' | ') FILTER (WHERE pat IS NULL), '')::tsquery AS anyq,
-           COALESCE(array_agg(pat) FILTER (WHERE pat IS NOT NULL), '{}') AS pats
+           COALESCE(array_agg(pat) FILTER (WHERE pat IS NOT NULL), '{}') AS pats,
+           (SELECT count(*) < 2000 FROM (SELECT 1 FROM facts f WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL LIMIT 2000) scope) AS small
          FROM w
+       ), held AS MATERIALIZED (
+         ${held}
+       ), kept AS MATERIALIZED (
+         SELECT held.id, held.matched, k.need FROM held, k
+         WHERE cardinality(held.matched) >= k.need OR ($6::boolean AND cardinality(held.matched) >= 2
+           AND (SELECT f.fact ~* $5 FROM facts f WHERE f.id = held.id))
        )
        SELECT * FROM (SELECT m.*, row_number() OVER (PARTITION BY m.cue AND cardinality(m.matched) < m.need ORDER BY cardinality(m.matched) DESC, m.at DESC, m.id DESC) AS pool_rank FROM (
          SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, COALESCE(f.valid_from, f.created_at) AS at, f.dimension, ${SAVED_FACT_COLLAPSE_COLUMNS},
-           ARRAY(SELECT w.i FROM w, (SELECT ${doc} AS d OFFSET 0) x WHERE CASE WHEN w.pat IS NOT NULL THEN lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE w.pat
-             ELSE x.d @@ w.tq END ORDER BY w.i) AS matched,
-           LEAST(4, GREATEST(LEAST(2, k.n), ceil(k.n * 0.75)::int)) AS need,
-           ($6::boolean AND f.fact ~* $5) AS cue, f.trust_tier, f.write_origin,
+           kept.matched, kept.need, ($6::boolean AND f.fact ~* $5) AS cue, f.trust_tier, f.write_origin,
            CASE WHEN $6::boolean AND f.fact ~* $5 THEN ARRAY(SELECT CASE WHEN tp.target_id = f.id THEN tp.related_id ELSE tp.target_id END FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'supersede_fact'
              AND tp.target_table = 'facts' AND tp.related_table = 'facts' AND (tp.target_id = f.id OR tp.related_id = f.id)) END AS beside, ${trustRankSql('f.trust_tier')} AS trust_rank
-         FROM facts f, k
-         WHERE ${active}
-           ${eligible}
-           AND ${pats.some(Boolean) ? `(${doc} @@ k.anyq OR lower(f.fact || ' ' || COALESCE(f.entity_slug, '')) LIKE ANY(k.pats))` : `${doc} @@ k.anyq`}
-           AND EXISTS (SELECT 1 FROM facts f WHERE ${active} LIMIT 1)
-       ) m
-       WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
+         FROM kept CROSS JOIN LATERAL (SELECT f.* FROM facts f WHERE f.id = kept.id AND ${active}
+           ${eligible} OFFSET 0) f
+         WHERE EXISTS (SELECT 1 FROM facts f WHERE ${active} LIMIT 1)
+       ) m) p
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`,
       queryParams,
-      pats.some(Boolean) || excludePrivate ? { jitOff: true } : undefined,
+      { jitOff: true },
     );
     // GST-3170: a slot value a later one ended at read time is no longer current, like a lapsed valid_until (slot-ends.ts).
     const { applySlotEnds } = await import('./slot-ends.ts');
