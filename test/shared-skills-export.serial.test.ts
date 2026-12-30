@@ -10,6 +10,7 @@ import { exportDatabaseContent } from '../src/core/shared-skills/migration-expor
 import { parseMarkdown } from '../src/core/markdown.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runSharedSkillsMigration } from '../src/core/shared-skills/migration.ts';
+import { tryAcquireDbLock } from '../src/core/db-lock.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 
@@ -43,6 +44,8 @@ test('DB export round-trips private knowledge, retains database state, and publi
   const root = join(home, 'content');
   const before = await ctx.engine.getPage('notes/example', { sourceId: 'default' });
   const options = { sourceId: 'default', root, confirmQuiesced: true, backup: 'acknowledged_unprotected' as const };
+  // The lock of a killed maintenance sweep's links pass is no writer.
+  await tryAcquireDbLock(ctx.engine, 'sweep-links:default', 1);
   const result = await exportDatabaseContent(ctx, options);
   expect(result.status).toBe('complete');
   expect(result.database_retained).toBe(true);

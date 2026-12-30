@@ -30,6 +30,7 @@ import { registerCleanup } from '../core/process-cleanup.ts';
 import { autopilotPausedMarkerPath, autopilotLockPath, markerHolderAlive, MIGRATE_PAUSE_MARKER_PREFIX } from '../core/autopilot-paths.ts';
 export { MIGRATE_PAUSE_MARKER_PREFIX };
 import { listLiveLocks } from '../core/db-lock.ts';
+import { SWEEP_LINKS_LOCK_PREFIX } from '../core/page-embedding-lease.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
@@ -925,8 +926,8 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
           // The supervisor lock is PRESENCE, not work: a healthy minion
           // supervisor holds it continuously, so counting it would park
           // every drain at the cap and cry wolf. Actual work (cycle, sync,
-          // embed backfill, unify, ...) holds its own rows.
-          .filter((l) => !l.id.startsWith('gbrain-supervisor:'));
+          // embed backfill, unify, ...) holds its own rows. A sweep's links lock outlives a killed sweep.
+          .filter((l) => !l.id.startsWith('gbrain-supervisor:') && !l.id.startsWith(SWEEP_LINKS_LOCK_PREFIX));
       } catch (e) {
         console.warn(`[migrate] could not probe the lock table (${e instanceof Error ? e.message : String(e)}); relying on the pause marker alone.`);
         break;

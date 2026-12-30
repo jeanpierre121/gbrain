@@ -62,6 +62,7 @@ import { TextScanLimitError } from './text-scan.ts';
 import { recordLinkExtractionFailures } from './persistence/links-extraction-holds.ts';
 import { effectiveLinkExtractorWatermark } from './link-extraction-watermark.ts';
 import { speakerOf } from './context/session-speaker.ts';
+import { DUE, OWNS_FENCE_ROWS, RETRYABLE } from './engine-sql/facts-purge.ts';
 
 /** Delay before the serve-startup sweep fires (post-connect settle). */
 export const STARTUP_SWEEP_DELAY_MS = 3_000;
@@ -227,26 +228,35 @@ export async function runMaintenanceSweep(
         // The leading-wildcard LIKE can't use an index, so it scans only the
         // newest FENCE_LIKE_SCAN_CAP rows in the recency window (inner
         // subquery) rather than every row a bulk-sync day may have touched.
-        const rows = await engine.executeRaw<{ slug: string }>(
-          `SELECT slug FROM (
-             SELECT id, slug, compiled_truth, body_storage, updated_at FROM pages
+        // Only the pages the cycle's drain would take (facts/reconcile-watermark.ts) are reconciled, so each sweep goes on
+        // where the last one stopped, plus pages with a fact row changed after their mark, so a row edited in the database
+        // is put back. A page that was tried and could not finish goes behind the others, so it cannot hold their place.
+        // Pages with no fact row left come last, three a sweep in turn: a fence can be empty for good.
+        // A window with fence pages but none due still runs the source-wide steps.
+        const rows = await engine.executeRaw<{ slug: string; due: number }>(
+          `SELECT slug, due FROM (SELECT p.slug, p.updated_at, r.attempted_at, CASE WHEN NOT ${RETRYABLE} THEN 0
+                    WHEN ${DUE} OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = p.slug
+                     AND f.row_num IS NOT NULL AND f.last_written_at > r.reconciled_at)
+                     THEN CASE WHEN r.outcome <> 'complete' AND r.attempted_revision = p.knowledge_revision THEN 2 ELSE 3 END
+                    WHEN NOT ${OWNS_FENCE_ROWS} THEN 1 ELSE 0 END AS due FROM (
+             SELECT id, source_id, slug, compiled_truth, body_storage, updated_at, knowledge_revision FROM pages
               WHERE source_id = $1
                 AND deleted_at IS NULL
                 AND updated_at >= $2::timestamptz
               ORDER BY updated_at DESC
               LIMIT $4
-           ) AS recent
-            WHERE compiled_truth LIKE $3
-               OR (body_storage = 'segmented' AND EXISTS (SELECT 1 FROM page_body_manifest m
-                     WHERE m.page_id = recent.id AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots <> '[]'::jsonb))
-            ORDER BY updated_at DESC
+           ) AS p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
+            WHERE p.compiled_truth LIKE $3
+               OR (p.body_storage = 'segmented' AND EXISTS (SELECT 1 FROM page_body_manifest m
+                     WHERE m.page_id = p.id AND m.gen_to IS NULL AND m.staging_id IS NULL AND m.facts_slots <> '[]'::jsonb))) AS c
+            ORDER BY due DESC, CASE WHEN due < 3 THEN attempted_at END, updated_at DESC
             LIMIT $5`,
           [sourceId, cutoffIso, `%${FACTS_FENCE_BEGIN_MARKER}%`, FENCE_LIKE_SCAN_CAP, batchLimit],
         );
         if (rows.length > 0) {
           const { runExtractFacts } = await import('./cycle/extract-facts.ts');
           const r = await runExtractFacts(engine, {
-            slugs: rows.map(row => row.slug),
+            slugs: [...rows.filter(row => row.due > 1), ...rows.filter(row => row.due === 1).slice(0, 3)].map(row => row.slug),
             sourceId,
             signal: budgetController.signal,
             deletedPageBudgetMs: Math.min(2_000, Math.floor(Math.max(0, deadline - now()) / 4)),
@@ -275,6 +285,7 @@ export async function runMaintenanceSweep(
           cutoffIso,
           overBudget,
           budgetLeft,
+          budgetSignal: budgetController.signal,
           report,
           skip,
           log,
@@ -371,7 +382,7 @@ async function followRenames(engine: BrainEngine, sourceId: string,
  */
 async function runLinksTimelinePass(
   engine: BrainEngine,
-  ctx: PassCtx & FreshBudget & { cutoffIso: string; log: (msg: string) => void },
+  ctx: PassCtx & FreshBudget & { cutoffIso: string; budgetSignal: AbortSignal; log: (msg: string) => void },
 ): Promise<void> {
   const { sourceId, batchLimit, cutoffIso, overBudget, report, skip, log } = ctx;
 
@@ -404,7 +415,7 @@ async function runLinksTimelinePass(
   // edit between SELECT and stamp stays stale and re-sweeps. Deferred pages are left out in SQL, before the LIMIT.
   const deferred = await liveDeferredPages(engine, sourceId, cutoffIso);
   skip('segmented_page_deferred', deferred.length);
-  const recent = await engine.executeRaw<{ slug: string; updated_at_iso: string; body_storage: string | null; body_bytes: number | null; read_at: string; source_kind: string | null }>(
+  const readRecent = () => engine.executeRaw<{ slug: string; updated_at_iso: string; body_storage: string | null; body_bytes: number | null; read_at: string; source_kind: string | null }>(
     `SELECT p.slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
             to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
             p.body_storage, p.body_bytes, s.config->>'kind' AS source_kind
@@ -418,7 +429,8 @@ async function runLinksTimelinePass(
       LIMIT $3`,
     [sourceId, cutoffIso, batchLimit, deferred],
   );
-  const readAt = recent[0]?.read_at; if (!readAt) return; const skipBodyLinks = recent[0]?.source_kind === 'published-works';
+  const recent = await readRecent(); if (!recent[0]) return;
+  let readAt = recent[0].read_at; const skipBodyLinks = recent[0].source_kind === 'published-works';
 
   // resolveCandidateSources + stampExtracted are the shared helpers the
   // extract command exports precisely so sibling walkers can't drift from
@@ -661,7 +673,25 @@ async function runLinksTimelinePass(
     }
   };
 
-  await runLinksTimelineBatches(recent, ctx, runBatch);
+  await inLinksTurn(engine, ctx, recent, readRecent, async rows => {
+    readAt = rows[0]?.read_at ?? readAt;
+    await runLinksTimelineBatches(rows, ctx, runBatch);
+  });
+}
+
+/**
+ * Sweeps that start together find the same pages. One at a time takes them: each would hold the page's write lock in
+ * turn, and a save of that page would wait for them all. The others wait up to 3 s of their budget while pages are due.
+ * One that waited reads the pages again in its turn: the sweep before it stamped those it finished.
+ */
+async function inLinksTurn<Row>(engine: BrainEngine, ctx: Pick<PassCtx, 'sourceId' | 'skip'> & { budgetSignal: AbortSignal },
+  recent: Row[], readRecent: () => Promise<Row[]>, run: (rows: Row[]) => Promise<void>): Promise<void> {
+  const [{ tryWithDbElection }, { SWEEP_LINKS_LOCK_PREFIX }, { abortableSleep }] = await Promise.all([import('./db-lock.ts'), import('./page-embedding-lease.ts'), import('./retry.ts')]);
+  for (let waitMs = 100, waited = 0; ; waited += waitMs, waitMs = Math.min(waitMs * 2, 800)) {
+    if (await tryWithDbElection(engine, SWEEP_LINKS_LOCK_PREFIX + ctx.sourceId, 1, async () => { await run(waited ? await readRecent() : recent); return true; }, { releaseRetry: { budgetMs: 1_000 } })) return;
+    if (waited >= 3_000 || !await abortableSleep(waitMs, ctx.budgetSignal).then(() => true, () => false)) return ctx.skip('links_timeline_busy');
+    if ((await readRecent()).length === 0) return;
+  }
 }
 
 /**

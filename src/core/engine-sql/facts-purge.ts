@@ -10,7 +10,7 @@ import { ownedMemoryPageRowSql, ownedMemorySubjectSql, unbackedEntitySql } from 
 import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
-import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
+import type { BrainEngine, FactAttribution, FactRow, ReservedConnection } from '../engine.ts';
 import type { FenceRowInput, UnfencedFactRow } from '../facts/unfenced-facts.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
@@ -121,6 +121,11 @@ export async function settleFactsReconcile(
        attempted_at = EXCLUDED.attempted_at`,
     [sourceId, slug, outcome, revision ?? null, revision === undefined],
   );
+}
+
+/** The date backfills: drops the reconcile rows of pages whose date they just changed, which gives a page no new revision, so its facts are dated again. Runs after the page updates in the same transaction, as its own statement: joined to an update that waited for a reconcile's page lock, it would miss the row that reconcile committed. */
+export async function dropFactsReconcile(tx: Pick<ReservedConnection, 'executeRaw'>, pageIds: readonly number[]): Promise<void> {
+  if (pageIds.length > 0) await tx.executeRaw('DELETE FROM page_facts_reconcile WHERE page_id = ANY($1::int[])', [pageIds]);
 }
 
 /** extract_facts' commit step: locks the live page row `FOR SHARE` for the rest of the caller's transaction and reports whether its `knowledge_revision` is still `revision`. Fires no trigger and changes nothing. Moved from facts/reconcile-watermark.ts lockReconcileRevision unchanged. */

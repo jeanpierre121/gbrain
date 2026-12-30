@@ -326,8 +326,11 @@ export function unboundRefusedSentence(pages: UnfencedFactsOutcome['unbound_refu
     + `with gbrain config set ${UNBOUND_WRITE_KEY} database_only (a brain-wide choice: such pages stay database-only after binding).`;
 }
 
-/** Read the unfenced active rows of one source (or every source) and group the fenceable ones per page. */
-export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: string } = {}): Promise<UnfencedFactsPlan> {
+/**
+ * Read the unfenced active rows of one source (or every source) and group the fenceable ones per page. `fenceableOnly`:
+ * the caller only fences them, so the rows that can never be fenced here are not counted.
+ */
+export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: string; fenceableOnly?: boolean } = {}): Promise<UnfencedFactsPlan> {
   const managed = await managedPersistenceEnabled(engine);
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; archived?: boolean; config: unknown }>(
     'SELECT id, local_path, archived, config FROM sources',
@@ -340,14 +343,21 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     scanned: 0, fenced: 0, skipped_no_entity: 0, skipped_no_local_path: 0, skipped_no_page: 0,
     skipped_archived: 0, skipped_url_clone: 0, skipped_mirror_read_only: 0, skipped_rule_page: 0, pages_touched: 0, failed_pages: [], write_errors: 0, fenced_slugs: [], missing_files: [], unbound_refused: [], unadoptable_rows: [],
   };
-  // #10005: every serve's maintenance sweep runs this, so the rows that can never be fenced here (no entity, no live
-  // page, a skipped source) are counted on the server and only the fenceable ones are transferred.
+  // A managed brain publishes through the source's maintenance authority,
+  // which an archived source does not grant; it never blocks the others.
+  const sourceSkip = (id: string) => managed && archived.has(id) ? 'skipped_archived' as const
+    : mirrors.has(id) ? 'skipped_mirror_read_only' as const
+      : urlClones.has(id) ? 'skipped_url_clone' as const
+        : !localPathById.get(id) && !managed ? 'skipped_no_local_path' as const : null;
+  // #10005: the rows that can never be fenced here (no entity, no live page, a skipped source) are counted on the
+  // server and only the fenceable ones are transferred.
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const { counts, targetOriginGuard } = await withoutCallerAccess(() => withEngineScope(engine, async () => {
     const pageLiveInner = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
     const originActive = projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined);
     const targetGuard = `AND ${originActive} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')})`;
     const countGuard = `AND ${originActive} AND (NOT ${pageLiveInner} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')}))`;
+    if (opts.fenceableOnly) return { counts: [], targetOriginGuard: targetGuard };
     const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL ${countGuard}${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
     const rows = await engine.executeRaw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(
       `SELECT source_id, has_entity, page_exists, COUNT(*) AS n
@@ -358,17 +368,14 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     return { counts: rows, targetOriginGuard: targetGuard };
   }));
   const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
-  const fenceableSources = new Set<string>();
+  const fenceableSources = new Set(opts.fenceableOnly
+    ? sources.map(s => s.id).filter(id => (opts.sourceId === undefined || id === opts.sourceId) && !sourceSkip(id)) : []);
   for (const count of counts) {
     const n = Number(count.n);
     outcome.scanned += n;
     if (!count.has_entity) { outcome.skipped_no_entity += n; continue; }
-    // A managed brain publishes through the source's maintenance authority,
-    // which an archived source does not grant; it never blocks the others.
-    if (managed && archived.has(count.source_id)) { outcome.skipped_archived += n; continue; }
-    if (mirrors.has(count.source_id)) { outcome.skipped_mirror_read_only += n; continue; }
-    if (urlClones.has(count.source_id)) { outcome.skipped_url_clone += n; continue; }
-    if (!localPathById.get(count.source_id) && !managed) { outcome.skipped_no_local_path += n; continue; }
+    const skip = sourceSkip(count.source_id);
+    if (skip) { outcome[skip] += n; continue; }
     if (!count.page_exists) { outcome.skipped_no_page += n; continue; }
     fenceableSources.add(count.source_id);
   }

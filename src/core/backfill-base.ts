@@ -16,7 +16,7 @@
  * index exists and creates it CONCURRENTLY if missing.
  */
 
-import type { BrainEngine } from './engine.ts';
+import type { BrainEngine, ReservedConnection } from './engine.ts';
 import { isStatementTimeoutError, isRetryableConnError } from './retry-matcher.ts';
 // v0.41.18.0: swap inline setTimeout for shared abortableSleep so the sleep
 // primitive is unified across the codebase. Backfill's outer-loop + batch-
@@ -100,6 +100,8 @@ export interface BackfillSpec<TRow = Record<string, unknown>> {
    * needs updating; rows not present in the result are unchanged.
    */
   compute: (rows: TRow[], engine: BrainEngine, runCache?: Map<string, unknown>) => Promise<Array<{ id: number; updates: Record<string, unknown> }>>;
+  /** Runs after a batch's updates, in their transaction, with the ids it updated. */
+  afterUpdate?: (conn: ReservedConnection, ids: number[]) => Promise<void>;
   /**
    * Optional partial-index requirement (P2 / X4). Runner verifies/creates
    * the index CONCURRENTLY on first run. Skipped on PGLite (no CONCURRENTLY).
@@ -319,6 +321,7 @@ export async function runBackfill<TRow = Record<string, unknown>>(
           );
           batchUpdated++;
         }
+        await spec.afterUpdate?.(conn, computedUpdates.map(u => u.id));
         stage = 'commit';
         await conn.executeRaw(`COMMIT`);
         return batchUpdated;

@@ -8,6 +8,7 @@ import { existsSync, readFileSync, statSync } from 'fs';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { gbrainPath } from '../../../core/config.ts';
 import { embedBackfillWorkerSurface } from '../../../core/minions/embed-backfill-admission.ts';
+import { SWEEP_LINKS_LOCK_PREFIX } from '../../../core/page-embedding-lease.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { adoptedSkillPackSourceIds } from '../../../core/shared-skills/adopted-packs.ts';
 import { ALLOWED_SCOPES_LIST, DCR_REGISTRABLE_SCOPES } from '../../../core/scope.ts';
@@ -494,7 +495,7 @@ export async function checkStaleLocks(
       ? `Reaped ${reapedIds.length} dead-holder lock(s): ${reapedIds.join(', ')}.`
       : null;
 
-    const stale = await listStaleLocks(engine);
+    const stale = (await listStaleLocks(engine)).filter(lock => !lock.id.startsWith(SWEEP_LINKS_LOCK_PREFIX));
     if (stale.length === 0) {
       return {
         name: 'stale_locks',

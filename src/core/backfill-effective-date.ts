@@ -27,6 +27,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from './effective-date.ts';
+import { dropFactsReconcile } from './engine-sql/facts-purge.ts';
 import type { EffectiveDateSource } from './types.ts';
 
 const BATCH_SIZE = 1000;
@@ -213,6 +214,7 @@ export async function backfillEffectiveDate(
           await tx.executeRaw(`SET LOCAL statement_timeout = '600s'`);
         }
 
+        const dated: number[] = [];
         for (const r of rows) {
           const fm = parseFrontmatter(r.frontmatter);
           const filename = r.import_filename
@@ -240,10 +242,12 @@ export async function backfillEffectiveDate(
             `UPDATE pages SET effective_date = $1::timestamptz, effective_date_source = $2 WHERE id = $3`,
             [computed.date ? computed.date.toISOString() : null, computed.source, r.id],
           );
+          dated.push(Number(r.id));
           touched++;
           opts.onChange?.(r);
           if (computed.source === 'fallback') fallback++;
         }
+        await dropFactsReconcile(tx, dated);
       });
     } else {
       // Dry run: still count what WOULD change.
