@@ -51,11 +51,11 @@ export const IMPORT_BATCH_MAX_BYTES = 8 * 1024 * 1024;
  * exactly one when the import is not a managed one (`batched` false). `runImport` accounts each file of a batch, in
  * order, through its per-file bookkeeping.
  */
-export function nextImportBatch(queue: readonly string[], start: number, batched = true): string[] {
+export function nextImportBatch(queue: readonly string[], start: number, batched = true, maxFiles = IMPORT_BATCH_MAX_PAGES): string[] {
   if (!batched) return [queue[start]!];
   const batch: string[] = [];
   let bytes = 0;
-  for (let i = start; i < queue.length && batch.length < IMPORT_BATCH_MAX_PAGES; i++) {
+  for (let i = start; i < queue.length && batch.length < maxFiles; i++) {
     const size = lstatSync(queue[i]!, { throwIfNoEntry: false })?.size ?? 0;
     if (batch.length && bytes + size > IMPORT_BATCH_MAX_BYTES) break;
     batch.push(queue[i]!);

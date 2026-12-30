@@ -45,6 +45,7 @@ import { realpathOrResolve } from '../core/path-confine.ts';
 import { slog } from '../core/console-prefix.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
 import { importAnalyzeEveryPages, maybeRefreshPlannerStats, PLANNER_STATS_REPAIR_COMMAND } from '../core/planner-stats.ts';
+import { settleUnchangedImports } from '../core/import-unchanged.ts';
 import { importManagedFile, managedImportWriteThroughRefusal, nextImportBatch, settleManagedImportBatch } from '../core/persistence/import-mutations.ts';
 import { batchContainsConvertibleDocument, maybeImportConvertibleDocument, mergeConvertibleDocuments, parseDocumentImportFlags } from './import-document.ts';
 import { createSymlinkAncestorGuard, excludeManagedReservedSkillPaths, gitIgnoresDir, regularFileReservedSkillRefusal, reportMalformedExcluded, resolveBoundSourceRoot, singleFileReservedSkillRefusal } from './import-reserved-paths.ts';
@@ -745,6 +746,9 @@ export async function runImport(
   const folder = singleFile || opts.managedBookmark ? undefined : fresh ? 'files_win' as const : 'keep_edits' as const;
   const analyzeEvery = await importAnalyzeEveryPages(engine);
 
+  const importPathOf = (filePath: string) => relative(opts.slugRoot || importRoot, filePath);
+  const held = (importRelPath: string) => !!opts.heldPaths?.has(importRelPath);
+
   async function processFile(eng: BrainEngine, filePath: string, settled?: PromiseSettledResult<ImportResult>) {
     if (!settled && signal?.aborted) return;
     const relativePath = singleFile ? basename(filePath) : relative(dir, filePath);
@@ -752,8 +756,8 @@ export async function runImport(
     // monorepo subdir, slugRoot is the git root so slugs stay git-root-
     // relative (matching the incremental path's git-diff paths). The
     // checkpoint (`completed`) stays dir-relative.
-    const importRelPath = opts.slugRoot ? relative(opts.slugRoot, filePath) : relative(importRoot, filePath);
-    if (opts.heldPaths?.has(importRelPath)) { skipped++; completed.add(relativePath); processed++; tickProgress(); return; }
+    const importRelPath = importPathOf(filePath);
+    if (held(importRelPath)) { skipped++; completed.add(relativePath); processed++; tickProgress(); return; }
     // v0.31.2 (D5): per-file slow-path log. Fires only when a single
     // file takes >5s. The user's hang surfaces as one file taking
     // forever — without this, the agent can't see which file.
@@ -883,17 +887,19 @@ export async function runImport(
   }
 
   async function processBatch(eng: BrainEngine, batch: string[]) {
-    const settled = batch.length > 1 && !signal?.aborted && !batchContainsConvertibleDocument(batch) ? await settleManagedImportBatch(eng, batch, file => opts.slugRoot ? relative(opts.slugRoot, file)
-      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder }) : undefined;
+    const settled = batch.length > 1 && !signal?.aborted && !batchContainsConvertibleDocument(batch) ? await settleManagedImportBatch(eng, batch, importPathOf, held,
+      { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync, folder }) : undefined;
     for (const [i, file] of batch.entries()) await processFile(eng, file, settled?.[i]);
   }
   let workerError: unknown;
   let workerFailed = false;
   try {
-    if (actualWorkers > 1) {
+    const queue = managedImport || company ? files : await settleUnchangedImports(engine, files, { noEmbed, sourceId, activePack: importActivePack, signal,
+      sourcePathOf: importPathOf, held, settle: (file, value) => processFile(engine, file, { status: 'fulfilled', value }) });
+    if (actualWorkers > 1 && (queue.length || !files.length)) {
       const databaseUrl = workerDatabaseUrl(engine);
       if (!databaseUrl) {
-        for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
+        for (let i = 0, batch: string[]; i < queue.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(queue, i, managedImport && !company));
       } else {
         const { PostgresEngine } = await import('../core/postgres-engine.ts');
         const { connectWithRetry: connect, resolvePoolSize } = await import('../core/db.ts');
@@ -923,8 +929,8 @@ export async function runImport(
           const outcomes = await Promise.allSettled(workerEngines.map(async (eng) => {
             try {
               while (!stopWorkers && !signal?.aborted) {
-                if (queueIndex >= files.length) break;
-                const batch = nextImportBatch(files, queueIndex, managedImport && !company); queueIndex += batch.length;
+                if (queueIndex >= queue.length) break;
+                const batch = nextImportBatch(queue, queueIndex, managedImport && !company); queueIndex += batch.length;
                 await processBatch(eng, batch);
               }
             } catch (error) {
@@ -951,7 +957,7 @@ export async function runImport(
       } // end else (postgres parallel)
     } else {
       // Sequential: use the provided engine
-      for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
+      for (let i = 0, batch: string[]; i < queue.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(queue, i, managedImport && !company));
     }
   } catch (error) {
     workerFailed = true;

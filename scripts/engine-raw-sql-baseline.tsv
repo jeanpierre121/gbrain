@@ -612,6 +612,7 @@ src/core/imessage/imessage-source.ts	execute_raw	3	#9634, pre-ratchet: reads the
 src/core/import-chunk-reuse.ts	execute_raw	1
 src/core/import-file.ts	execute_raw	1
 src/core/import-identity.ts	execute_raw	1
+src/core/import-unchanged.ts	execute_raw	1	the closing revision check of an unmanaged import batch, the read sync-prescreen.ts makes for a managed sweep
 src/core/ingestion/applied-captures.ts	execute_raw	5
 src/core/learning/decide.ts	execute_raw	3	nightly learning PR 2: the learning_items ledger (v334) has no typed engine methods yet; keep and undo read item states, mark decided items and list the page versions after an enrich write
 src/core/learning/derive.ts	execute_raw	6	nightly learning PR 1: the learning_items ledger (v334) is a new table with no typed engine methods yet; the derive pass records ledger pointers with INSERT ... SELECT per kind, prunes pointers whose target is gone and reads the watermark window; PR 2 expires unseen pointers after 7 days and closes answered conflict questions
